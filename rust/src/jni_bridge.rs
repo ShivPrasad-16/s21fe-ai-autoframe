@@ -19,16 +19,16 @@ pub type jsize = i32;
 pub type jobject = *mut c_void;
 pub type jfloatArray = *mut c_void;
 
-/// Minimal JNIEnv vtable layout (indices match standard Android NDK `jni.h`).
+/// Minimal JNIEnv vtable layout (exact indices verified against Android NDK `jni.h`).
 #[repr(C)]
 pub struct JNINativeInterface {
     _reserved0: *mut c_void,
     _reserved1: *mut c_void,
     _reserved2: *mut c_void,
     _reserved3: *mut c_void,
-    _pad1: [*mut c_void; 192], // indices 4..195
-    GetArrayLength: Option<unsafe extern "C" fn(env: *mut JNIEnv, array: jfloatArray) -> jsize>,
-    _pad2: [*mut c_void; 14], // indices 197..210
+    _pad1: [*mut c_void; 167], // indices 4..170
+    GetArrayLength: Option<unsafe extern "C" fn(env: *mut JNIEnv, array: jfloatArray) -> jsize>, // 171
+    _pad2: [*mut c_void; 41], // indices 172..212
     SetFloatArrayRegion: Option<
         unsafe extern "C" fn(
             env: *mut JNIEnv,
@@ -37,12 +37,20 @@ pub struct JNINativeInterface {
             len: jsize,
             buf: *const jfloat,
         ),
-    >,
-    _pad3: [*mut c_void; 17], // indices 212..228
+    >, // 213
+    _pad3: [*mut c_void; 16], // indices 214..229
     GetDirectBufferAddress:
-        Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> *mut c_void>,
-    GetDirectBufferCapacity: Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> jlong>,
+        Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> *mut c_void>, // 230
+    GetDirectBufferCapacity: Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> jlong>, // 231
 }
+
+const _: () = {
+    let ptr_sz = std::mem::size_of::<*mut c_void>();
+    assert!(std::mem::offset_of!(JNINativeInterface, GetArrayLength) == 171 * ptr_sz);
+    assert!(std::mem::offset_of!(JNINativeInterface, SetFloatArrayRegion) == 213 * ptr_sz);
+    assert!(std::mem::offset_of!(JNINativeInterface, GetDirectBufferAddress) == 230 * ptr_sz);
+    assert!(std::mem::offset_of!(JNINativeInterface, GetDirectBufferCapacity) == 231 * ptr_sz);
+};
 
 pub type JNIEnv = *const JNINativeInterface;
 
