@@ -37,6 +37,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
 import com.google.mlkit.vision.common.InputImage
@@ -95,10 +96,12 @@ class MainActivity : AppCompatActivity() {
     private var lastSavedUri: Uri? = null
     private var recordStartMs = 0L
 
-    private val recWidth = 720
-    private val recHeight = 1280
-    private val recordRgbaBuffer: ByteBuffer = ByteBuffer.allocateDirect(recWidth * recHeight * 4)
-    private val recordBitmap: Bitmap = Bitmap.createBitmap(recWidth, recHeight, Bitmap.Config.ARGB_8888)
+    // Recording orientation: true = Vertical 9:16 (720x1280), false = Horizontal 16:9 (1280x720)
+    private var isVerticalVideo = true
+    private var recWidth = 720
+    private var recHeight = 1280
+    private var recordRgbaBuffer: ByteBuffer = ByteBuffer.allocateDirect(recWidth * recHeight * 4)
+    private var recordBitmap: Bitmap = Bitmap.createBitmap(recWidth, recHeight, Bitmap.Config.ARGB_8888)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -150,9 +153,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnGallery.setOnClickListener { openGallery() }
 
+        binding.btnAspectRatio.setOnClickListener {
+            if (isRecording) {
+                Toast.makeText(this, "Stop recording before changing orientation", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            toggleVideoAspectRatio()
+        }
+
         binding.btnToggleAutoFrame.setOnClickListener {
             autoFrameEnabled = !autoFrameEnabled
-            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "AUTO: ON" else "AUTO: OFF"
+            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "AUTO" else "OFF"
             binding.btnToggleAutoFrame.setTextColor(
                 if (autoFrameEnabled) Color.parseColor("#FFD600") else Color.parseColor("#9CA3AF")
             )
@@ -221,6 +232,33 @@ class MainActivity : AppCompatActivity() {
             }
             true
         }
+    }
+
+    private fun toggleVideoAspectRatio() {
+        isVerticalVideo = !isVerticalVideo
+        if (isVerticalVideo) {
+            recWidth = 720
+            recHeight = 1280
+            binding.btnAspectRatio.text = "9:16"
+        } else {
+            recWidth = 1280
+            recHeight = 720
+            binding.btnAspectRatio.text = "16:9"
+        }
+
+        synchronized(recordLock) {
+            recordRgbaBuffer = ByteBuffer.allocateDirect(recWidth * recHeight * 4)
+            recordBitmap = Bitmap.createBitmap(recWidth, recHeight, Bitmap.Config.ARGB_8888)
+        }
+
+        // Update viewfinder aspect ratio so what you see matches the recorded MP4 1:1.
+        val lp = binding.previewContainer.layoutParams as ConstraintLayout.LayoutParams
+        lp.dimensionRatio = if (isVerticalVideo) "W,9:16" else "H,16:9"
+        binding.previewContainer.layoutParams = lp
+        resetPreviewTransform()
+
+        val label = if (isVerticalVideo) "Vertical 9:16 (720x1280)" else "Horizontal 16:9 (1280x720)"
+        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
     }
 
     private fun applyOptions(
@@ -370,7 +408,7 @@ class MainActivity : AppCompatActivity() {
                 .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
 
             val imageAnalysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(1280, 720))
+                .setTargetAspectRatio(AspectRatio.RATIO_16_9)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
