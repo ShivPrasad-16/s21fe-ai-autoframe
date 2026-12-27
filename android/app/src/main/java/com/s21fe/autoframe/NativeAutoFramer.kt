@@ -103,6 +103,44 @@ class NativeAutoFramer(
         )
     }
 
+    fun renderCroppedRgba(
+        width: Int,
+        height: Int,
+        yBuffer: ByteBuffer,
+        yRowStride: Int,
+        uBuffer: ByteBuffer,
+        vBuffer: ByteBuffer,
+        uvRowStride: Int,
+        uvPixelStride: Int,
+        rotationDeg: Int,
+        mirrorX: Boolean,
+        crop: RectF,
+        outRgbaBuffer: ByteBuffer,
+        outWidth: Int,
+        outHeight: Int
+    ): Boolean {
+        val rc = nativeRenderCroppedRgba(
+            width,
+            height,
+            yBuffer,
+            yRowStride,
+            uBuffer,
+            vBuffer,
+            uvRowStride,
+            uvPixelStride,
+            rotationDeg,
+            if (mirrorX) 1 else 0,
+            crop.left,
+            crop.top,
+            crop.width(),
+            crop.height(),
+            outRgbaBuffer,
+            outWidth,
+            outHeight
+        )
+        return rc == 0
+    }
+
     override fun close() {
         if (nativeHandle != 0L) {
             nativeDestroy(nativeHandle)
@@ -145,6 +183,27 @@ class NativeAutoFramer(
             uvPixelStride: Int,
             rotationDeg: Int,
             outArray: FloatArray
+        ): Int
+
+        @JvmStatic
+        private external fun nativeRenderCroppedRgba(
+            width: Int,
+            height: Int,
+            yBuf: ByteBuffer,
+            yRowStride: Int,
+            uBuf: ByteBuffer,
+            vBuf: ByteBuffer,
+            uvRowStride: Int,
+            uvPixelStride: Int,
+            rotationDeg: Int,
+            mirrorX: Int,
+            cropX: Float,
+            cropY: Float,
+            cropW: Float,
+            cropH: Float,
+            outRgbaBuf: ByteBuffer,
+            outW: Int,
+            outH: Int
         ): Int
     }
 }
