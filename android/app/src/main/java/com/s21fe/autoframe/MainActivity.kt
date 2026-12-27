@@ -12,6 +12,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
 import com.s21fe.autoframe.databinding.ActivityMainBinding
@@ -51,6 +52,8 @@ class MainActivity : AppCompatActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         nativeFramer = NativeAutoFramer(currentMode, smoothing, maxZoom = 2.5f)
+        // Use TextureView (COMPATIBLE) so virtual PTZ scale/translation transforms work cleanly on One UI.
+        binding.previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
 
         setupControls()
 
@@ -134,6 +137,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun analyzeFrame(image: ImageProxy) {
         try {
+            if (image.planes.size < 3) return
             val yPlane = image.planes[0]
             val uPlane = image.planes[1]
             val vPlane = image.planes[2]
