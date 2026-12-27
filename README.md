@@ -36,8 +36,8 @@ Android PreviewView + AutoFrameOverlayView (Real-time Virtual Pan/Tilt/Zoom + HU
 ## Download & Install on Samsung S21 FE (APK)
 
 1. Open the **[Releases page](https://github.com/ShivPrasad-16/s21fe-ai-autoframe/releases)** on your Samsung Galaxy S21 FE.
-2. Download **`s21fe-ai-autoframe.apk`** from the latest release.
-3. Tap the downloaded `.apk` file (enable *Install unknown apps* for your browser/Files app if prompted) and grant **Camera** permission when opening **S21 FE AI AutoFrame**.
+2. Download **`AI-Based-Auto-Framing.apk`** from the latest release.
+3. Tap the downloaded `.apk` file (enable *Install unknown apps* for your browser/Files app if prompted) and grant **Camera** permission when opening **AI Based Auto Framing**.
 
 ## Quick Start (Build from Source)
 
