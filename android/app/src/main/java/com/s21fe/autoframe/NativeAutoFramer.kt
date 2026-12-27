@@ -46,6 +46,18 @@ class NativeAutoFramer(
         }
     }
 
+    fun lockTarget(normX: Float, normY: Float) {
+        if (nativeHandle != 0L) {
+            nativeLockTarget(nativeHandle, normX, normY)
+        }
+    }
+
+    fun clearTarget() {
+        if (nativeHandle != 0L) {
+            nativeClearTarget(nativeHandle)
+        }
+    }
+
     fun processYuv420(
         width: Int,
         height: Int,
@@ -169,6 +181,12 @@ class NativeAutoFramer(
 
         @JvmStatic
         private external fun nativeReset(handle: Long)
+
+        @JvmStatic
+        private external fun nativeLockTarget(handle: Long, normX: Float, normY: Float)
+
+        @JvmStatic
+        private external fun nativeClearTarget(handle: Long)
 
         @JvmStatic
         private external fun nativeProcessYuv420(
