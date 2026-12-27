@@ -6,8 +6,11 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
-  rust-test-and-arm64-build:
+  build-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,23 +24,54 @@ jobs:
         working-directory: rust
         run: cargo test --verbose
 
-      - name: Setup Android NDK
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
+
+      - name: Install NDK 26.3.11579264
+        run: sdkmanager "ndk;26.3.11579264"
 
       - name: Cross-compile libautoframe_core.so for arm64-v8a
         working-directory: rust
         env:
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
         run: |
-          if [ ! -f "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" ]; then
-            sdkmanager "ndk;26.3.11579264"
-          fi
           cargo build --target aarch64-linux-android --release
           mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/libautoframe_core.so ../android/app/src/main/jniLibs/arm64-v8a/
 
-      - name: Upload ARM64 shared library artifact
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk s21fe-ai-autoframe.apk
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libautoframe_core-arm64-v8a
-          path: android/app/src/main/jniLibs/arm64-v8a/libautoframe_core.so
+          name: s21fe-ai-autoframe-apk
+          path: s21fe-ai-autoframe.apk
+
+      - name: Publish GitHub Release with APK
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            gh release upload v0.1.0 s21fe-ai-autoframe.apk --clobber
+          else
+            gh release create v0.1.0 s21fe-ai-autoframe.apk \
+              --title "S21 FE AI Auto-Frame v0.1.0" \
+              --notes "Pre-built ARM64 APK for Samsung Galaxy S21 FE (and Android 8.0+ ARM64 devices)."
+          fi
