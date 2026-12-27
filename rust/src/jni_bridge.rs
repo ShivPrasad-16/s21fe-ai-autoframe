@@ -115,6 +115,32 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeReset(
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeLockTarget(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    norm_x: jfloat,
+    norm_y: jfloat,
+) {
+    if handle != 0 {
+        let engine = &mut *(handle as *mut AutoFrameEngine);
+        engine.lock_target_at(norm_x, norm_y);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeClearTarget(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+) {
+    if handle != 0 {
+        let engine = &mut *(handle as *mut AutoFrameEngine);
+        engine.clear_target_lock();
+    }
+}
+
 /// Processes a `YUV_420_888` frame and writes into `out_array`:
 /// `[cropX, cropY, cropW, cropH, zoom, trackingLocked (0/1), procTimeMs, detCount, (x, y, w, h, conf)...]`
 #[no_mangle]
