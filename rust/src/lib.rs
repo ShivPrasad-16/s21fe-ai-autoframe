@@ -3,18 +3,21 @@
 pub mod detector;
 pub mod framer;
 pub mod jni_bridge;
+pub mod tracker;
 pub mod types;
 
 use std::time::Instant;
 
 use detector::SubjectDetector;
 use framer::AutoFramer;
+use tracker::TargetTracker;
 use types::{FramingConfig, FramingState};
 
-/// High-level engine combining real-time subject detection and virtual PTZ auto-framing.
+/// High-level engine combining real-time subject detection, tap-to-lock tracking, and virtual PTZ auto-framing.
 pub struct AutoFrameEngine {
     detector: SubjectDetector,
     framer: AutoFramer,
+    tracker: TargetTracker,
 }
 
 impl AutoFrameEngine {
@@ -22,6 +25,7 @@ impl AutoFrameEngine {
         Self {
             detector: SubjectDetector::new(),
             framer: AutoFramer::new(config),
+            tracker: TargetTracker::new(),
         }
     }
 
@@ -36,6 +40,30 @@ impl AutoFrameEngine {
     pub fn reset(&mut self) {
         self.detector.reset();
         self.framer.reset();
+        self.tracker.clear();
+    }
+
+    /// Locks tracking onto whatever person or object is at upright normalized `(norm_x, norm_y)`.
+    pub fn lock_target_at(&mut self, norm_x: f32, norm_y: f32) {
+        let (gw, gh) = self.detector.grid_dims();
+        let (luma, cb, cr, _) = self.detector.grids();
+        self.tracker.lock_at(
+            norm_x.clamp(0.0, 1.0),
+            norm_y.clamp(0.0, 1.0),
+            gw,
+            gh,
+            luma,
+            cb,
+            cr,
+        );
+    }
+
+    pub fn clear_target_lock(&mut self) {
+        self.tracker.clear();
+    }
+
+    pub fn is_target_locked(&self) -> bool {
+        self.tracker.is_locked()
     }
 
     /// Processes one `YUV_420_888` camera frame and returns the smoothed framing state.
@@ -53,7 +81,7 @@ impl AutoFrameEngine {
         rotation_deg: i32,
     ) -> FramingState {
         let start = Instant::now();
-        let detections = self.detector.detect_yuv420(
+        self.detector.update_grids_yuv420(
             width,
             height,
             y_plane,
@@ -64,6 +92,18 @@ impl AutoFrameEngine {
             uv_pixel_stride,
             rotation_deg,
         );
+
+        let detections = if self.tracker.is_locked() {
+            let (gw, gh) = self.detector.grid_dims();
+            let (luma, cb, cr, motion) = self.detector.grids();
+            match self.tracker.track(gw, gh, luma, cb, cr, motion) {
+                Some(det) => vec![det],
+                None => Vec::new(),
+            }
+        } else {
+            self.detector.detect_from_grids()
+        };
+
         let (crop, zoom, tracking_locked) = self.framer.update(&detections);
         let process_time_us = start.elapsed().as_micros() as u64;
 
