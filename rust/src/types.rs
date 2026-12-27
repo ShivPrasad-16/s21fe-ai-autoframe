@@ -144,11 +144,11 @@ impl Default for FramingConfig {
     fn default() -> Self {
         Self {
             mode: FramingMode::Solo,
-            smoothing: 0.78,
+            smoothing: 0.72,
             min_zoom: 1.0,
             max_zoom: 2.5,
             headroom_ratio: 0.36,
-            deadzone: 0.018,
+            deadzone: 0.006,
             hold_frames: 45,
         }
     }
