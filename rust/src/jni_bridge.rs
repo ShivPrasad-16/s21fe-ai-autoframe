@@ -203,3 +203,117 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeProcess
 
     0
 }
+
+/// Renders the auto-framed `crop` region from `YUV_420_888` into a direct `RGBA_8888` `ByteBuffer`
+/// (`out_w * out_h * 4` bytes) for `MediaRecorder` video encoding.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeRenderCroppedRgba(
+    env: *mut JNIEnv,
+    _class: jobject,
+    width: jint,
+    height: jint,
+    y_buf: jobject,
+    y_row_stride: jint,
+    u_buf: jobject,
+    v_buf: jobject,
+    uv_row_stride: jint,
+    uv_pixel_stride: jint,
+    rotation_deg: jint,
+    mirror_x: jint,
+    crop_x: jfloat,
+    crop_y: jfloat,
+    crop_w: jfloat,
+    crop_h: jfloat,
+    out_rgba_buf: jobject,
+    out_w: jint,
+    out_h: jint,
+) -> jint {
+    if env.is_null()
+        || y_buf.is_null()
+        || u_buf.is_null()
+        || v_buf.is_null()
+        || out_rgba_buf.is_null()
+    {
+        return -1;
+    }
+
+    let vtable = &*(*env);
+    let (Some(get_addr), Some(get_cap)) =
+        (vtable.GetDirectBufferAddress, vtable.GetDirectBufferCapacity)
+    else {
+        return -2;
+    };
+
+    let y_ptr = get_addr(env, y_buf) as *const u8;
+    let u_ptr = get_addr(env, u_buf) as *const u8;
+    let v_ptr = get_addr(env, v_buf) as *const u8;
+    let out_ptr = get_addr(env, out_rgba_buf) as *mut u8;
+    if y_ptr.is_null() || u_ptr.is_null() || v_ptr.is_null() || out_ptr.is_null() {
+        return -3;
+    }
+
+    let ow = out_w.max(1) as usize;
+    let oh = out_h.max(1) as usize;
+    let needed = ow * oh * 4;
+    let out_cap = get_cap(env, out_rgba_buf).max(0) as usize;
+    if out_cap < needed {
+        return -4;
+    }
+
+    let y_slice = slice::from_raw_parts(y_ptr, get_cap(env, y_buf).max(0) as usize);
+    let u_slice = slice::from_raw_parts(u_ptr, get_cap(env, u_buf).max(0) as usize);
+    let v_slice = slice::from_raw_parts(v_ptr, get_cap(env, v_buf).max(0) as usize);
+    let out_slice = slice::from_raw_parts_mut(out_ptr, needed);
+
+    let src_w = width.max(2) as usize;
+    let src_h = height.max(2) as usize;
+    let yrs = y_row_stride.max(1) as usize;
+    let uvrs = uv_row_stride.max(1) as usize;
+    let uvps = uv_pixel_stride.max(1) as usize;
+    let rot = ((rotation_deg % 360) + 360) % 360;
+    let do_mirror = mirror_x != 0;
+
+    let cx = crop_x.clamp(0.0, 1.0);
+    let cy = crop_y.clamp(0.0, 1.0);
+    let cw = crop_w.clamp(0.05, 1.0);
+    let ch = crop_h.clamp(0.05, 1.0);
+
+    for oy in 0..oh {
+        let ny = (cy + (oy as f32 + 0.5) / oh as f32 * ch).clamp(0.0, 0.9999);
+        let row_out = oy * ow * 4;
+        for ox in 0..ow {
+            let mut nx = (cx + (ox as f32 + 0.5) / ow as f32 * cw).clamp(0.0, 0.9999);
+            if do_mirror {
+                nx = (1.0 - nx).clamp(0.0, 0.9999);
+            }
+
+            let (sx_norm, sy_norm) = match rot {
+                90 => (ny, 1.0 - nx),
+                180 => (1.0 - nx, 1.0 - ny),
+                270 => (1.0 - ny, nx),
+                _ => (nx, ny),
+            };
+
+            let sx = ((sx_norm * src_w as f32) as usize).min(src_w - 1);
+            let sy = ((sy_norm * src_h as f32) as usize).min(src_h - 1);
+
+            let y_val = y_slice.get(sy * yrs + sx).copied().unwrap_or(0) as i32;
+            let uv_idx = (sy >> 1) * uvrs + (sx >> 1) * uvps;
+            let cb = *u_slice.get(uv_idx).unwrap_or(&128) as i32 - 128;
+            let cr = *v_slice.get(uv_idx).unwrap_or(&128) as i32 - 128;
+
+            // BT.601 fixed-point YCbCr -> RGBA
+            let r = (y_val + ((1436 * cr) >> 10)).clamp(0, 255) as u8;
+            let g = (y_val - ((352 * cb + 731 * cr) >> 10)).clamp(0, 255) as u8;
+            let b = (y_val + ((1815 * cb) >> 10)).clamp(0, 255) as u8;
+
+            let p = row_out + ox * 4;
+            out_slice[p] = r;
+            out_slice[p + 1] = g;
+            out_slice[p + 2] = b;
+            out_slice[p + 3] = 255;
+        }
+    }
+
+    0
+}
