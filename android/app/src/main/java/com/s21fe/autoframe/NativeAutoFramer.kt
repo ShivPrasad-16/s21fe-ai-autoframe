@@ -9,6 +9,18 @@ enum class FramingMode(val id: Int) {
     PRESENTER(2)
 }
 
+enum class CropTightness(val id: Int) {
+    CLOSE(0),
+    MEDIUM(1),
+    WIDE(2)
+}
+
+enum class TrackingSpeed(val id: Int) {
+    SLOW(0),
+    MEDIUM(1),
+    FAST(2)
+}
+
 data class SubjectDetection(
     val bbox: RectF,
     val confidence: Float
@@ -23,26 +35,38 @@ data class FramingResult(
 )
 
 /**
- * JNI bridge to the pure-Rust `autoframe_core` library (`libautoframe_core.so`).
+ * JNI bridge to the pure-Rust `autoframe_core` ePTZ engine (`libautoframe_core.so`).
  */
 class NativeAutoFramer(
-    mode: FramingMode = FramingMode.SOLO,
-    smoothing: Float = 0.78f,
-    maxZoom: Float = 2.5f
+    mode: FramingMode = FramingMode.PRESENTER,
+    smoothing: Float = 0.72f,
+    maxZoom: Float = 2.8f
 ) : AutoCloseable {
 
     private var nativeHandle: Long = nativeCreate(mode.id, smoothing, maxZoom)
     private val outBuffer = FloatArray(33) // 8 header + up to 5 detections * 5 floats
+    private val detInputBuffer = FloatArray(25) // up to 5 detections * 5 floats
 
-    fun setConfig(mode: FramingMode, smoothing: Float, maxZoom: Float) {
+    fun setFramingOptions(
+        mode: FramingMode,
+        tightness: CropTightness,
+        speed: TrackingSpeed,
+        maxZoom: Float = 2.8f
+    ) {
         if (nativeHandle != 0L) {
-            nativeSetConfig(nativeHandle, mode.id, smoothing, maxZoom)
+            nativeSetFramingOptions(nativeHandle, mode.id, tightness.id, speed.id, maxZoom)
         }
     }
 
     fun reset() {
         if (nativeHandle != 0L) {
             nativeReset(nativeHandle)
+        }
+    }
+
+    fun selectPerson(normX: Float, normY: Float) {
+        if (nativeHandle != 0L) {
+            nativeSelectPerson(nativeHandle, normX, normY)
         }
     }
 
@@ -58,6 +82,53 @@ class NativeAutoFramer(
         }
     }
 
+    fun refreshGridsYuv420(
+        width: Int,
+        height: Int,
+        yBuffer: ByteBuffer,
+        yRowStride: Int,
+        uBuffer: ByteBuffer,
+        vBuffer: ByteBuffer,
+        uvRowStride: Int,
+        uvPixelStride: Int,
+        rotationDeg: Int
+    ) {
+        if (nativeHandle != 0L) {
+            nativeRefreshGridsYuv420(
+                nativeHandle,
+                width,
+                height,
+                yBuffer,
+                yRowStride,
+                uBuffer,
+                vBuffer,
+                uvRowStride,
+                uvPixelStride,
+                rotationDeg
+            )
+        }
+    }
+
+    /**
+     * Feeds ML Kit neural face detections (`[x, y, w, h, conf]`) into Rust's ePTZ engine.
+     */
+    fun updateDetections(detections: List<SubjectDetection>): FramingResult? {
+        if (nativeHandle == 0L) return null
+        val count = detections.size.coerceAtMost(5)
+        for (i in 0 until count) {
+            val d = detections[i]
+            val b = i * 5
+            detInputBuffer[b] = d.bbox.left
+            detInputBuffer[b + 1] = d.bbox.top
+            detInputBuffer[b + 2] = d.bbox.width()
+            detInputBuffer[b + 3] = d.bbox.height()
+            detInputBuffer[b + 4] = d.confidence
+        }
+        val rc = nativeUpdateDetections(nativeHandle, detInputBuffer, count, outBuffer)
+        if (rc != 0) return null
+        return unpackResult()
+    }
+
     fun processYuv420(
         width: Int,
         height: Int,
@@ -70,7 +141,6 @@ class NativeAutoFramer(
         rotationDeg: Int
     ): FramingResult? {
         if (nativeHandle == 0L) return null
-
         val rc = nativeProcessYuv420(
             nativeHandle,
             width,
@@ -85,7 +155,10 @@ class NativeAutoFramer(
             outBuffer
         )
         if (rc != 0) return null
+        return unpackResult()
+    }
 
+    private fun unpackResult(): FramingResult {
         val cropX = outBuffer[0]
         val cropY = outBuffer[1]
         val cropW = outBuffer[2]
@@ -172,10 +245,11 @@ class NativeAutoFramer(
         private external fun nativeDestroy(handle: Long)
 
         @JvmStatic
-        private external fun nativeSetConfig(
+        private external fun nativeSetFramingOptions(
             handle: Long,
             mode: Int,
-            smoothing: Float,
+            tightness: Int,
+            speed: Int,
             maxZoom: Float
         )
 
@@ -183,10 +257,35 @@ class NativeAutoFramer(
         private external fun nativeReset(handle: Long)
 
         @JvmStatic
+        private external fun nativeSelectPerson(handle: Long, normX: Float, normY: Float)
+
+        @JvmStatic
         private external fun nativeLockTarget(handle: Long, normX: Float, normY: Float)
 
         @JvmStatic
         private external fun nativeClearTarget(handle: Long)
+
+        @JvmStatic
+        private external fun nativeRefreshGridsYuv420(
+            handle: Long,
+            width: Int,
+            height: Int,
+            yBuf: ByteBuffer,
+            yRowStride: Int,
+            uBuf: ByteBuffer,
+            vBuf: ByteBuffer,
+            uvRowStride: Int,
+            uvPixelStride: Int,
+            rotationDeg: Int
+        ): Int
+
+        @JvmStatic
+        private external fun nativeUpdateDetections(
+            handle: Long,
+            detsArray: FloatArray,
+            detCount: Int,
+            outArray: FloatArray
+        ): Int
 
         @JvmStatic
         private external fun nativeProcessYuv420(
