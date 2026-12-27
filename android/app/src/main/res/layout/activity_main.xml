@@ -6,7 +6,7 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- Full-bleed Camera Viewfinder -->
+    <!-- 9:16 Viewfinder Container (matches 720x1280 ImageAnalysis & MP4 output 1:1!) -->
     <FrameLayout
         android:id="@+id/previewContainer"
         android:layout_width="0dp"
@@ -14,14 +14,16 @@
         android:clipChildren="true"
         android:clipToPadding="true"
         app:layout_constraintBottom_toTopOf="@id/samsungControlDeck"
+        app:layout_constraintDimensionRatio="H,9:16"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        app:layout_constraintTop_toBottomOf="@id/topBar">
 
         <androidx.camera.view.PreviewView
             android:id="@+id/previewView"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            app:scaleType="fillCenter" />
 
         <com.s21fe.autoframe.AutoFrameOverlayView
             android:id="@+id/overlayView"
@@ -34,10 +36,11 @@
         android:id="@+id/topBar"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="36dp"
+        android:layout_marginTop="32dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="12dp"
+        android:paddingBottom="6dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -47,7 +50,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="#80000000"
+            android:background="#80111827"
             android:paddingHorizontal="10dp"
             android:paddingVertical="6dp"
             android:text="READY"
@@ -100,7 +103,7 @@
         android:id="@+id/tvRecTimer"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:background="#CCDC2626"
         android:paddingHorizontal="12dp"
         android:paddingVertical="4dp"
@@ -111,7 +114,7 @@
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topBar" />
+        app:layout_constraintTop_toTopOf="@id/previewContainer" />
 
     <!-- Tap-to-Lock Unlock Pill -->
     <TextView
@@ -119,7 +122,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginBottom="10dp"
-        android:background="#CCFFD600"
+        android:background="#DDFFD600"
         android:paddingHorizontal="14dp"
         android:paddingVertical="6dp"
         android:text="TARGET LOCKED · TAP TO UNLOCK"
@@ -138,7 +141,7 @@
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="20dp"
         android:layout_marginBottom="8dp"
-        android:background="#B3000000"
+        android:background="#CC000000"
         android:orientation="vertical"
         android:paddingHorizontal="12dp"
         android:paddingVertical="6dp"
@@ -171,11 +174,101 @@
         android:layout_height="wrap_content"
         android:background="#000000"
         android:orientation="vertical"
-        android:paddingTop="10dp"
+        android:paddingTop="8dp"
         android:paddingBottom="18dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
+
+        <!-- Sony/Samsung ePTZ Quick Bar: Tightness & Tracking Speed -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:id="@+id/btnTightClose"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="#26FFFFFF"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="CLOSE"
+                android:textColor="#9CA3AF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnTightMid"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="#33FFD600"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="MID"
+                android:textColor="#FFD600"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnTightWide"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="#26FFFFFF"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="WIDE"
+                android:textColor="#9CA3AF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="14dp"
+                android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/btnSpeedSlow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="#26FFFFFF"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="SLOW"
+                android:textColor="#9CA3AF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnSpeedMed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="#33FFD600"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="MED"
+                android:textColor="#FFD600"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnSpeedFast"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="#26FFFFFF"
+                android:paddingHorizontal="9dp"
+                android:paddingVertical="4dp"
+                android:text="FAST"
+                android:textColor="#9CA3AF"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <!-- Samsung Mode Selector Tabs -->
         <LinearLayout
@@ -183,7 +276,7 @@
             android:layout_height="wrap_content"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingBottom="12dp">
+            android:paddingBottom="10dp">
 
             <TextView
                 android:id="@+id/tabSolo"
