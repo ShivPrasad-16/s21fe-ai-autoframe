@@ -1,0 +1,1 @@
+-keep class com.s21fe.autoframe.NativeAutoFramer { *; }
