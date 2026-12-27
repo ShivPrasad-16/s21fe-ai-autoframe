@@ -35,6 +35,9 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -370,7 +373,9 @@ class MainActivity : AppCompatActivity() {
         if (!isManualFocus) {
             val factory = binding.previewView.meteringPointFactory
             val point = factory.createPoint(touchX, touchY)
-            val action = FocusMeteringAction.Builder(point).build()
+            val action = FocusMeteringAction.Builder(point)
+                .setAutoCancelDuration(3, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
             boundCamera?.cameraControl?.startFocusAndMetering(action)
         }
     }
@@ -402,13 +407,24 @@ class MainActivity : AppCompatActivity() {
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
 
+            val resolutionSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(1920, 1080),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+
             val preview = Preview.Builder()
-                .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+                .setResolutionSelector(resolutionSelector)
                 .build()
                 .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
 
+            // Request 1080p Full HD analysis frames so 1.5x–2.8x digital zooms stay razor sharp!
             val imageAnalysis = ImageAnalysis.Builder()
-                .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+                .setResolutionSelector(resolutionSelector)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
@@ -654,7 +670,7 @@ class MainActivity : AppCompatActivity() {
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
                 setVideoSize(recWidth, recHeight)
                 setVideoFrameRate(30)
-                setVideoEncodingBitRate(6_000_000)
+                setVideoEncodingBitRate(10_000_000)
                 if (hasAudio) {
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                     setAudioEncodingBitRate(128_000)
