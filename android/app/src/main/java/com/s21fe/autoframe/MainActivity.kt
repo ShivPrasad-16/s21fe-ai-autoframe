@@ -2,8 +2,10 @@ package com.s21fe.autoframe
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.RectF
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
@@ -50,8 +52,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nativeFramer: NativeAutoFramer
 
     private var lensFacing = CameraSelector.LENS_FACING_FRONT
-    private var currentMode = FramingMode.SOLO
-    private var smoothing = 0.78f
+    private var currentMode = FramingMode.PRESENTER
+    private val smoothing = 0.72f
     private var autoFrameEnabled = true
     private var hudEnabled = true
     private var isTapTargetLocked = false
@@ -70,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var recordSurface: Surface? = null
     private var recordPfd: ParcelFileDescriptor? = null
     private var recordUri: Uri? = null
+    private var lastSavedUri: Uri? = null
     private var recordStartMs = 0L
 
     private val recWidth = 720
@@ -94,12 +97,13 @@ class MainActivity : AppCompatActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         nativeFramer = NativeAutoFramer(currentMode, smoothing, maxZoom = 2.5f)
-        // Use TextureView (COMPATIBLE) so virtual PTZ scale/translation transforms work cleanly on One UI.
+        // TextureView ensures virtual PTZ zoom/pan transforms render smoothly on Samsung One UI.
         binding.previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
 
         setupControls()
+        updateModeTabs()
 
-        val needed = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        val needed = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         val missing = needed.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -119,9 +123,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnGallery.setOnClickListener {
+            openGallery()
+        }
+
         binding.btnToggleAutoFrame.setOnClickListener {
             autoFrameEnabled = !autoFrameEnabled
-            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "Auto: ON" else "Auto: OFF"
+            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "AUTO: ON" else "AUTO: OFF"
+            binding.btnToggleAutoFrame.setTextColor(
+                if (autoFrameEnabled) Color.parseColor("#FFD600") else Color.parseColor("#9CA3AF")
+            )
             if (!autoFrameEnabled) {
                 nativeFramer.reset()
                 resetPreviewTransform()
@@ -142,26 +153,19 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleHud.setOnClickListener {
             hudEnabled = !hudEnabled
-            binding.btnToggleHud.text = if (hudEnabled) "HUD" else "HUD Off"
+            binding.btnToggleHud.text = if (hudEnabled) "HUD" else "HUD OFF"
+            binding.btnToggleHud.setTextColor(
+                if (hudEnabled) Color.WHITE else Color.parseColor("#9CA3AF")
+            )
         }
 
-        binding.chipGroupMode.setOnCheckedStateChangeListener { _, checkedIds ->
-            currentMode = when (checkedIds.firstOrNull()) {
-                R.id.chipGroup -> FramingMode.GROUP
-                R.id.chipPresenter -> FramingMode.PRESENTER
-                else -> FramingMode.SOLO
-            }
-            nativeFramer.setConfig(currentMode, smoothing, 2.5f)
-        }
-
-        binding.sliderSmoothing.addOnChangeListener(Slider.OnChangeListener { _, value, _ ->
-            smoothing = value
-            nativeFramer.setConfig(currentMode, smoothing, 2.5f)
-        })
-
-        binding.chipManualFocus.setOnCheckedChangeListener { _, isChecked ->
-            isManualFocus = isChecked
-            binding.manualFocusContainer.visibility = if (isChecked) View.VISIBLE else View.GONE
+        binding.btnManualFocus.setOnClickListener {
+            isManualFocus = !isManualFocus
+            binding.btnManualFocus.text = if (isManualFocus) "MF" else "AF"
+            binding.btnManualFocus.setTextColor(
+                if (isManualFocus) Color.parseColor("#FFD600") else Color.WHITE
+            )
+            binding.manualFocusContainer.visibility = if (isManualFocus) View.VISIBLE else View.GONE
             applyFocusSettings()
         }
 
@@ -171,6 +175,10 @@ class MainActivity : AppCompatActivity() {
                 applyFocusSettings()
             }
         })
+
+        binding.tabSolo.setOnClickListener { selectMode(FramingMode.SOLO) }
+        binding.tabPresenter.setOnClickListener { selectMode(FramingMode.PRESENTER) }
+        binding.tabGroup.setOnClickListener { selectMode(FramingMode.GROUP) }
 
         binding.btnUnlockTarget.setOnClickListener {
             clearTargetLock()
@@ -184,11 +192,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun selectMode(mode: FramingMode) {
+        currentMode = mode
+        nativeFramer.setConfig(currentMode, smoothing, 2.5f)
+        updateModeTabs()
+    }
+
+    private fun updateModeTabs() {
+        val active = Color.parseColor("#FFD600")
+        val inactive = Color.parseColor("#9CA3AF")
+        binding.tabSolo.setTextColor(if (currentMode == FramingMode.SOLO) active else inactive)
+        binding.tabPresenter.setTextColor(if (currentMode == FramingMode.PRESENTER) active else inactive)
+        binding.tabGroup.setTextColor(if (currentMode == FramingMode.GROUP) active else inactive)
+    }
+
+    private fun openGallery() {
+        try {
+            val uri = lastSavedUri
+            val intent = if (uri != null) {
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "video/mp4")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "No Gallery app found to open videos", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun clearTargetLock() {
         isTapTargetLocked = false
         nativeFramer.clearTarget()
         binding.btnUnlockTarget.visibility = View.GONE
-        Toast.makeText(this, "Switched to Auto Tracking", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Auto Tracking active", Toast.LENGTH_SHORT).show()
     }
 
     private fun handleTapToTrackAndFocus(touchX: Float, touchY: Float) {
@@ -196,7 +235,6 @@ class MainActivity : AppCompatActivity() {
         val viewH = binding.previewView.height.toFloat()
         if (viewW <= 0f || viewH <= 0f) return
 
-        // Map screen tap back through current PreviewView scale & translation.
         val scale = binding.previewView.scaleX.coerceAtLeast(1f)
         val tx = binding.previewView.translationX
         val ty = binding.previewView.translationY
@@ -219,7 +257,7 @@ class MainActivity : AppCompatActivity() {
             val action = FocusMeteringAction.Builder(point).build()
             boundCamera?.cameraControl?.startFocusAndMetering(action)
         }
-        Toast.makeText(this, "Target locked — tracking movement", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Target locked", Toast.LENGTH_SHORT).show()
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -324,13 +362,13 @@ class MainActivity : AppCompatActivity() {
                     if (autoFrameEnabled) {
                         applyVirtualPtzTransform(result, isFront)
                     }
-                    val status = if (result.trackingLocked) "LOCKED" else "SEARCHING"
+                    val status = if (result.trackingLocked) "TRACKING" else "SCANNING"
                     binding.tvTelemetry.text = String.format(
-                        "%s  |  %.1f FPS  |  Rust %.2f ms  |  %.2fx",
+                        Locale.US,
+                        "%s · %.1fx · %.0f FPS",
                         status,
-                        currentFps,
-                        result.procTimeMs,
-                        result.zoom
+                        result.zoom,
+                        currentFps
                     )
                     if (isRecording) {
                         val elapsedSec = ((System.currentTimeMillis() - recordStartMs) / 1000L).coerceAtLeast(0L)
@@ -407,12 +445,10 @@ class MainActivity : AppCompatActivity() {
                 isRecording = true
             }
 
-            binding.btnRecord.text = "STOP"
+            binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_stop)
+            binding.tvRecordLabel.text = "Stop"
             binding.tvRecTimer.text = "● REC 00:00"
             binding.tvRecTimer.visibility = View.VISIBLE
-            if (!hasAudio) {
-                Toast.makeText(this, "Recording video (mic permission not granted)", Toast.LENGTH_SHORT).show()
-            }
         } catch (e: Exception) {
             contentResolver.delete(uri, null, null)
             Toast.makeText(this, "Recording failed: ${e.message}", Toast.LENGTH_LONG).show()
@@ -443,16 +479,20 @@ class MainActivity : AppCompatActivity() {
             recordUri = null
         }
 
-        if (uriToFinalize != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val done = ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
+        if (uriToFinalize != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uriToFinalize, done, null, null)
             }
-            contentResolver.update(uriToFinalize, done, null, null)
+            lastSavedUri = uriToFinalize
         }
 
-        binding.btnRecord.text = "REC"
+        binding.shutterInner.setBackgroundResource(R.drawable.bg_shutter_dot)
+        binding.tvRecordLabel.text = "Record"
         binding.tvRecTimer.visibility = View.GONE
-        Toast.makeText(this, "Saved to Gallery: Movies/AI Based Auto Framing", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Saved to Gallery", Toast.LENGTH_SHORT).show()
     }
 
     private fun writeFrameToRecorder(
@@ -501,9 +541,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Applies smooth virtual Pan-Tilt-Zoom to the PreviewView based on Rust's crop rectangle.
-     */
     private fun applyVirtualPtzTransform(result: FramingResult, isFront: Boolean) {
         val viewW = binding.previewView.width.toFloat()
         val viewH = binding.previewView.height.toFloat()
