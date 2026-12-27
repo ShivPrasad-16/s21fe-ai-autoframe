@@ -515,10 +515,34 @@ pub(crate) fn render_cropped_rgba_inner(
     let uvps = uv_pixel_stride.max(1) as usize;
     let rot = ((rotation_deg % 360) + 360) % 360;
 
-    let cx = crop_x.clamp(0.0, 1.0);
-    let cy = crop_y.clamp(0.0, 1.0);
-    let cw = crop_w.clamp(0.05, 1.0);
-    let ch = crop_h.clamp(0.05, 1.0);
+    // Determine upright source dimensions after sensor rotation.
+    let (up_w, up_h) = if rot == 90 || rot == 270 {
+        (src_h as f32, src_w as f32)
+    } else {
+        (src_w as f32, src_h as f32)
+    };
+    let src_aspect = up_w / up_h.max(1.0);
+    let out_aspect = ow as f32 / oh.max(1) as f32;
+
+    // Compute exact aspect-ratio-preserving base crop inside [0, 1] (zero stretching ever!).
+    let (base_w, base_h) = if src_aspect > out_aspect {
+        (out_aspect / src_aspect, 1.0)
+    } else {
+        (1.0, src_aspect / out_aspect)
+    };
+
+    // Apply virtual PTZ zoom from the caller's crop width, centered on the caller's crop center.
+    let zoom = (1.0 / crop_w.clamp(0.05, 1.0)).max(1.0);
+    let final_w = (base_w / zoom).clamp(0.05, base_w);
+    let final_h = (base_h / zoom).clamp(0.05, base_h);
+
+    let center_x = (crop_x + crop_w * 0.5).clamp(0.0, 1.0);
+    let center_y = (crop_y + crop_h * 0.5).clamp(0.0, 1.0);
+
+    let cx = (center_x - final_w * 0.5).clamp(0.0, (1.0 - final_w).max(0.0));
+    let cy = (center_y - final_h * 0.5).clamp(0.0, (1.0 - final_h).max(0.0));
+    let cw = final_w;
+    let ch = final_h;
 
     for oy in 0..oh {
         let ny = (cy + (oy as f32 + 0.5) / oh as f32 * ch).clamp(0.0, 0.9999);
