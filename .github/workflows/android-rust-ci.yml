@@ -60,13 +60,13 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk s21fe-ai-autoframe.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk AI-Based-Auto-Framing.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: s21fe-ai-autoframe-apk
-          path: s21fe-ai-autoframe.apk
+          name: AI-Based-Auto-Framing-apk
+          path: AI-Based-Auto-Framing.apk
 
       - name: Publish GitHub Release with APK
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -74,9 +74,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view v0.1.0 >/dev/null 2>&1; then
-            gh release upload v0.1.0 s21fe-ai-autoframe.apk --clobber
+            gh release upload v0.1.0 AI-Based-Auto-Framing.apk --clobber
           else
-            gh release create v0.1.0 s21fe-ai-autoframe.apk \
-              --title "S21 FE AI Auto-Frame v0.1.0" \
+            gh release create v0.1.0 AI-Based-Auto-Framing.apk \
+              --title "AI Based Auto Framing v0.1.0" \
               --notes "Pre-built ARM64 APK for Samsung Galaxy S21 FE (and Android 8.0+ ARM64 devices)."
           fi
