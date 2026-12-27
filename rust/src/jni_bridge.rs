@@ -465,13 +465,55 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeRenderC
     let v_slice = slice::from_raw_parts(v_ptr, get_cap(env, v_buf).max(0) as usize);
     let out_slice = slice::from_raw_parts_mut(out_ptr, needed);
 
+    render_cropped_rgba_inner(
+        width,
+        height,
+        y_slice,
+        y_row_stride,
+        u_slice,
+        v_slice,
+        uv_row_stride,
+        uv_pixel_stride,
+        rotation_deg,
+        mirror_x != 0,
+        crop_x,
+        crop_y,
+        crop_w,
+        crop_h,
+        out_slice,
+        ow,
+        oh,
+    );
+
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_cropped_rgba_inner(
+    width: jint,
+    height: jint,
+    y_slice: &[u8],
+    y_row_stride: jint,
+    u_slice: &[u8],
+    v_slice: &[u8],
+    uv_row_stride: jint,
+    uv_pixel_stride: jint,
+    rotation_deg: jint,
+    do_mirror: bool,
+    crop_x: jfloat,
+    crop_y: jfloat,
+    crop_w: jfloat,
+    crop_h: jfloat,
+    out_slice: &mut [u8],
+    ow: usize,
+    oh: usize,
+) {
     let src_w = width.max(2) as usize;
     let src_h = height.max(2) as usize;
     let yrs = y_row_stride.max(1) as usize;
     let uvrs = uv_row_stride.max(1) as usize;
     let uvps = uv_pixel_stride.max(1) as usize;
     let rot = ((rotation_deg % 360) + 360) % 360;
-    let do_mirror = mirror_x != 0;
 
     let cx = crop_x.clamp(0.0, 1.0);
     let cy = crop_y.clamp(0.0, 1.0);
@@ -482,10 +524,13 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeRenderC
         let ny = (cy + (oy as f32 + 0.5) / oh as f32 * ch).clamp(0.0, 0.9999);
         let row_out = oy * ow * 4;
         for ox in 0..ow {
-            let mut nx = (cx + (ox as f32 + 0.5) / ow as f32 * cw).clamp(0.0, 0.9999);
+            // Mirror inside the crop window [0, 1] BEFORE applying cx/cw offset so
+            // recorded front-camera video tracks the exact same direction as preview.
+            let mut u = (ox as f32 + 0.5) / ow as f32;
             if do_mirror {
-                nx = (1.0 - nx).clamp(0.0, 0.9999);
+                u = 1.0 - u;
             }
+            let nx = (cx + u * cw).clamp(0.0, 0.9999);
 
             let (sx_norm, sy_norm) = match rot {
                 90 => (ny, 1.0 - nx),
@@ -514,6 +559,4 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeRenderC
             out_slice[p + 3] = 255;
         }
     }
-
-    0
 }
