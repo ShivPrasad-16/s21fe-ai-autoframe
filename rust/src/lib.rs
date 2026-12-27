@@ -355,4 +355,30 @@ mod tests {
             assert!(px[0] > 200 && px[1] > 200 && px[2] > 200, "Expected mirrored crop pixel to stay white, got {:?}", px);
         }
     }
+
+    #[test]
+    fn aspect_locked_crop_crops_instead_of_stretching() {
+        // 4x4 square upright frame with WHITE center stripe (x=1,2) and BLACK outer stripes (x=0,3).
+        // Rendering into a tall 2x4 (1:2) output at zoom=1.0 MUST center-crop x in [0.25..0.75],
+        // so every output pixel is WHITE (no horizontal squishing of the BLACK borders!).
+        let w = 4usize;
+        let h = 4usize;
+        let mut y = vec![0u8; w * h];
+        for row in 0..h {
+            y[row * w + 1] = 255;
+            y[row * w + 2] = 255;
+        }
+        let u = vec![128u8; 4];
+        let v = vec![128u8; 4];
+        let mut out = vec![0u8; 2 * 4 * 4];
+
+        jni_bridge::render_cropped_rgba_inner(
+            w as i32, h as i32, &y, w as i32, &u, &v, 2, 1, 0, false, 0.0, 0.0, 1.0, 1.0,
+            &mut out, 2, 4,
+        );
+
+        for px in out.chunks_exact(4) {
+            assert!(px[0] > 200, "Expected aspect-locked vertical crop to exclude black outer bars, got {:?}", px);
+        }
+    }
 }
