@@ -1,0 +1,21 @@
+# Rust
+rust/target/
+**/*.rs.bk
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.apk
+*.aab
+
+# Compiled native libs (rebuilt by script or CI)
+android/app/src/main/jniLibs/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
