@@ -1,0 +1,17 @@
+[package]
+name = "autoframe_core"
+version = "0.1.0"
+edition = "2021"
+description = "Real-time pure-Rust AI auto-framing engine for Samsung Galaxy S21 FE (ARM64 Android)"
+license = "MIT"
+
+[lib]
+name = "autoframe_core"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
