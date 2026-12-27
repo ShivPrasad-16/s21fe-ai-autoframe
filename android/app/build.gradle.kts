@@ -53,4 +53,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
+
+    // Bundled on-device neural Face Detection for Sony/Samsung-grade person tracking (works 100% offline).
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }
