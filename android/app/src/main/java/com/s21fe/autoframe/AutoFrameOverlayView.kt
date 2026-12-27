@@ -19,6 +19,7 @@ class AutoFrameOverlayView @JvmOverloads constructor(
     private var latestResult: FramingResult? = null
     private var showHud: Boolean = true
     private var mirrorX: Boolean = false
+    private var targetLockedMode: Boolean = false
 
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -42,10 +43,16 @@ class AutoFrameOverlayView @JvmOverloads constructor(
         textSize = 32f
     }
 
-    fun updateResult(result: FramingResult?, isFrontCamera: Boolean, hudEnabled: Boolean) {
+    fun updateResult(
+        result: FramingResult?,
+        isFrontCamera: Boolean,
+        hudEnabled: Boolean,
+        isTargetLocked: Boolean = false
+    ) {
         latestResult = result
         mirrorX = isFrontCamera
         showHud = hudEnabled
+        targetLockedMode = isTargetLocked
         postInvalidateOnAnimation()
     }
 
@@ -71,7 +78,11 @@ class AutoFrameOverlayView @JvmOverloads constructor(
             }
             canvas.drawRoundRect(r, 14f, 14f, boxPaint)
 
-            val label = "Subject ${(det.confidence * 100).toInt()}%"
+            val label = if (targetLockedMode && index == 0) {
+                "LOCKED ${(det.confidence * 100).toInt()}%"
+            } else {
+                "Track ${(det.confidence * 100).toInt()}%"
+            }
             val textW = labelTextPaint.measureText(label)
             val bgRect = RectF(r.left, (r.top - 42f).coerceAtLeast(0f), r.left + textW + 20f, r.top.coerceAtLeast(42f))
             canvas.drawRoundRect(bgRect, 8f, 8f, labelBgPaint)
