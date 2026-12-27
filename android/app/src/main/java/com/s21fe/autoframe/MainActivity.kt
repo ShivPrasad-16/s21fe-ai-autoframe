@@ -27,8 +27,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -37,6 +39,10 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetector
+import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.s21fe.autoframe.databinding.ActivityMainBinding
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -44,19 +50,23 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var nativeFramer: NativeAutoFramer
+    private lateinit var faceDetector: FaceDetector
 
     private var lensFacing = CameraSelector.LENS_FACING_FRONT
     private var currentMode = FramingMode.PRESENTER
-    private val smoothing = 0.72f
+    private var currentTightness = CropTightness.MEDIUM
+    private var currentSpeed = TrackingSpeed.MEDIUM
     private var autoFrameEnabled = true
     private var hudEnabled = true
-    private var isTapTargetLocked = false
+    private var isObjectLocked = false
+    private var isPersonLocked = false
     private var isManualFocus = false
     private var manualFocusDistance = 2.0f
     private var boundCamera: Camera? = null
@@ -64,6 +74,15 @@ class MainActivity : AppCompatActivity() {
     private var fpsFrameCount = 0
     private var fpsLastTimestampNs = System.nanoTime()
     private var currentFps = 0f
+
+    // Latest detected faces (upright normalized coords) for tap-to-select person vs object.
+    @Volatile private var latestFaces: List<SubjectDetection> = emptyList()
+    private val mlkitBusy = AtomicBoolean(false)
+
+    // Current PreviewView transform so overlay stays glued to zoomed subjects.
+    @Volatile private var currentScale = 1f
+    @Volatile private var currentTx = 0f
+    @Volatile private var currentTy = 0f
 
     // Video recording state
     private val recordLock = Any()
@@ -96,12 +115,21 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
-        nativeFramer = NativeAutoFramer(currentMode, smoothing, maxZoom = 2.5f)
-        // TextureView ensures virtual PTZ zoom/pan transforms render smoothly on Samsung One UI.
+        nativeFramer = NativeAutoFramer(currentMode, smoothing = 0.72f, maxZoom = 2.8f)
+        nativeFramer.setFramingOptions(currentMode, currentTightness, currentSpeed, maxZoom = 2.8f)
+
+        val detectorOptions = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setMinFaceSize(0.08f)
+            .enableTracking()
+            .build()
+        faceDetector = FaceDetection.getClient(detectorOptions)
+
+        // TextureView ensures smooth virtual PTZ scale/translation transforms on Samsung One UI.
         binding.previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
 
         setupControls()
-        updateModeTabs()
+        updateOptionHighlights()
 
         val needed = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         val missing = needed.filter {
@@ -116,16 +144,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupControls() {
         binding.btnRecord.setOnClickListener {
-            if (isRecording) {
-                stopRecording()
-            } else {
-                startRecording()
-            }
+            if (isRecording) stopRecording() else startRecording()
         }
 
-        binding.btnGallery.setOnClickListener {
-            openGallery()
-        }
+        binding.btnGallery.setOnClickListener { openGallery() }
 
         binding.btnToggleAutoFrame.setOnClickListener {
             autoFrameEnabled = !autoFrameEnabled
@@ -145,8 +167,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 CameraSelector.LENS_FACING_FRONT
             }
-            isTapTargetLocked = false
-            binding.btnUnlockTarget.visibility = View.GONE
+            clearTargetLock(showToast = false)
             nativeFramer.reset()
             startCamera()
         }
@@ -171,18 +192,25 @@ class MainActivity : AppCompatActivity() {
 
         binding.sliderManualFocus.addOnChangeListener(Slider.OnChangeListener { _, value, _ ->
             manualFocusDistance = value
-            if (isManualFocus) {
-                applyFocusSettings()
-            }
+            if (isManualFocus) applyFocusSettings()
         })
 
-        binding.tabSolo.setOnClickListener { selectMode(FramingMode.SOLO) }
-        binding.tabPresenter.setOnClickListener { selectMode(FramingMode.PRESENTER) }
-        binding.tabGroup.setOnClickListener { selectMode(FramingMode.GROUP) }
+        // Framing modes
+        binding.tabSolo.setOnClickListener { applyOptions(mode = FramingMode.SOLO) }
+        binding.tabPresenter.setOnClickListener { applyOptions(mode = FramingMode.PRESENTER) }
+        binding.tabGroup.setOnClickListener { applyOptions(mode = FramingMode.GROUP) }
 
-        binding.btnUnlockTarget.setOnClickListener {
-            clearTargetLock()
-        }
+        // Crop tightness (Close / Medium / Wide)
+        binding.btnTightClose.setOnClickListener { applyOptions(tightness = CropTightness.CLOSE) }
+        binding.btnTightMid.setOnClickListener { applyOptions(tightness = CropTightness.MEDIUM) }
+        binding.btnTightWide.setOnClickListener { applyOptions(tightness = CropTightness.WIDE) }
+
+        // Tracking speed (Slow / Medium / Fast)
+        binding.btnSpeedSlow.setOnClickListener { applyOptions(speed = TrackingSpeed.SLOW) }
+        binding.btnSpeedMed.setOnClickListener { applyOptions(speed = TrackingSpeed.MEDIUM) }
+        binding.btnSpeedFast.setOnClickListener { applyOptions(speed = TrackingSpeed.FAST) }
+
+        binding.btnUnlockTarget.setOnClickListener { clearTargetLock(showToast = true) }
 
         binding.overlayView.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_UP) {
@@ -192,18 +220,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun selectMode(mode: FramingMode) {
+    private fun applyOptions(
+        mode: FramingMode = currentMode,
+        tightness: CropTightness = currentTightness,
+        speed: TrackingSpeed = currentSpeed
+    ) {
         currentMode = mode
-        nativeFramer.setConfig(currentMode, smoothing, 2.5f)
-        updateModeTabs()
+        currentTightness = tightness
+        currentSpeed = speed
+        nativeFramer.setFramingOptions(currentMode, currentTightness, currentSpeed, maxZoom = 2.8f)
+        updateOptionHighlights()
     }
 
-    private fun updateModeTabs() {
-        val active = Color.parseColor("#FFD600")
-        val inactive = Color.parseColor("#9CA3AF")
-        binding.tabSolo.setTextColor(if (currentMode == FramingMode.SOLO) active else inactive)
-        binding.tabPresenter.setTextColor(if (currentMode == FramingMode.PRESENTER) active else inactive)
-        binding.tabGroup.setTextColor(if (currentMode == FramingMode.GROUP) active else inactive)
+    private fun updateOptionHighlights() {
+        val yellow = Color.parseColor("#FFD600")
+        val gray = Color.parseColor("#9CA3AF")
+        val bgActive = Color.parseColor("#33FFD600")
+        val bgInactive = Color.parseColor("#26FFFFFF")
+
+        binding.tabSolo.setTextColor(if (currentMode == FramingMode.SOLO) yellow else gray)
+        binding.tabPresenter.setTextColor(if (currentMode == FramingMode.PRESENTER) yellow else gray)
+        binding.tabGroup.setTextColor(if (currentMode == FramingMode.GROUP) yellow else gray)
+
+        binding.btnTightClose.setTextColor(if (currentTightness == CropTightness.CLOSE) yellow else gray)
+        binding.btnTightClose.setBackgroundColor(if (currentTightness == CropTightness.CLOSE) bgActive else bgInactive)
+        binding.btnTightMid.setTextColor(if (currentTightness == CropTightness.MEDIUM) yellow else gray)
+        binding.btnTightMid.setBackgroundColor(if (currentTightness == CropTightness.MEDIUM) bgActive else bgInactive)
+        binding.btnTightWide.setTextColor(if (currentTightness == CropTightness.WIDE) yellow else gray)
+        binding.btnTightWide.setBackgroundColor(if (currentTightness == CropTightness.WIDE) bgActive else bgInactive)
+
+        binding.btnSpeedSlow.setTextColor(if (currentSpeed == TrackingSpeed.SLOW) yellow else gray)
+        binding.btnSpeedSlow.setBackgroundColor(if (currentSpeed == TrackingSpeed.SLOW) bgActive else bgInactive)
+        binding.btnSpeedMed.setTextColor(if (currentSpeed == TrackingSpeed.MEDIUM) yellow else gray)
+        binding.btnSpeedMed.setBackgroundColor(if (currentSpeed == TrackingSpeed.MEDIUM) bgActive else bgInactive)
+        binding.btnSpeedFast.setTextColor(if (currentSpeed == TrackingSpeed.FAST) yellow else gray)
+        binding.btnSpeedFast.setBackgroundColor(if (currentSpeed == TrackingSpeed.FAST) bgActive else bgInactive)
     }
 
     private fun openGallery() {
@@ -223,11 +274,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun clearTargetLock() {
-        isTapTargetLocked = false
+    private fun clearTargetLock(showToast: Boolean) {
+        isObjectLocked = false
+        isPersonLocked = false
         nativeFramer.clearTarget()
         binding.btnUnlockTarget.visibility = View.GONE
-        Toast.makeText(this, "Auto Tracking active", Toast.LENGTH_SHORT).show()
+        if (showToast) {
+            Toast.makeText(this, "Auto-framing all people", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun handleTapToTrackAndFocus(touchX: Float, touchY: Float) {
@@ -235,29 +289,49 @@ class MainActivity : AppCompatActivity() {
         val viewH = binding.previewView.height.toFloat()
         if (viewW <= 0f || viewH <= 0f) return
 
-        val scale = binding.previewView.scaleX.coerceAtLeast(1f)
-        val tx = binding.previewView.translationX
-        val ty = binding.previewView.translationY
+        binding.overlayView.showTapReticle(touchX, touchY)
 
-        val unscaledX = (touchX - viewW * 0.5f - tx) / scale + viewW * 0.5f
-        val unscaledY = (touchY - viewH * 0.5f - ty) / scale + viewH * 0.5f
+        // Invert the current PreviewView ePTZ zoom & pan transform to get true sensor coords.
+        val unscaledX = (touchX - viewW * 0.5f - currentTx) / currentScale.coerceAtLeast(1f) + viewW * 0.5f
+        val unscaledY = (touchY - viewH * 0.5f - currentTy) / currentScale.coerceAtLeast(1f) + viewH * 0.5f
 
         val viewNormX = (unscaledX / viewW).coerceIn(0f, 1f)
         val viewNormY = (unscaledY / viewH).coerceIn(0f, 1f)
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
-        val rustNormX = if (isFront) 1f - viewNormX else viewNormX
+        val normX = if (isFront) 1f - viewNormX else viewNormX
+        val normY = viewNormY
 
-        nativeFramer.lockTarget(rustNormX, viewNormY)
-        isTapTargetLocked = true
-        binding.btnUnlockTarget.visibility = View.VISIBLE
+        // If user tapped on/near a detected person, sticky-lock onto that person via ML Kit.
+        val tappedFace = latestFaces.firstOrNull { face ->
+            val pad = 0.08f
+            normX >= face.bbox.left - pad && normX <= face.bbox.right + pad &&
+                normY >= face.bbox.top - pad && normY <= face.bbox.bottom + pad
+        }
 
+        if (tappedFace != null) {
+            isObjectLocked = false
+            isPersonLocked = true
+            nativeFramer.selectPerson(tappedFace.bbox.centerX(), tappedFace.bbox.centerY())
+            binding.btnUnlockTarget.text = "PERSON LOCKED · TAP TO UNLOCK"
+            binding.btnUnlockTarget.visibility = View.VISIBLE
+            Toast.makeText(this, "Locked on person", Toast.LENGTH_SHORT).show()
+        } else {
+            // Otherwise lock Rust visual tracker onto the tapped object.
+            isPersonLocked = false
+            isObjectLocked = true
+            nativeFramer.lockTarget(normX, normY)
+            binding.btnUnlockTarget.text = "OBJECT LOCKED · TAP TO UNLOCK"
+            binding.btnUnlockTarget.visibility = View.VISIBLE
+            Toast.makeText(this, "Locked on object", Toast.LENGTH_SHORT).show()
+        }
+
+        // Also trigger hardware optical focus on the Samsung S21 FE lens.
         if (!isManualFocus) {
             val factory = binding.previewView.meteringPointFactory
             val point = factory.createPoint(touchX, touchY)
             val action = FocusMeteringAction.Builder(point).build()
             boundCamera?.cameraControl?.startFocusAndMetering(action)
         }
-        Toast.makeText(this, "Target locked", Toast.LENGTH_SHORT).show()
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -292,6 +366,7 @@ class MainActivity : AppCompatActivity() {
             val cameraProvider = cameraProviderFuture.get()
 
             val preview = Preview.Builder()
+                .setTargetAspectRatio(AspectRatio.RATIO_16_9)
                 .build()
                 .also { it.setSurfaceProvider(binding.previewView.surfaceProvider) }
 
@@ -316,70 +391,167 @@ class MainActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    @OptIn(ExperimentalGetImage::class)
     private fun analyzeFrame(image: ImageProxy) {
-        try {
-            if (image.planes.size < 3) return
-            val yPlane = image.planes[0]
-            val uPlane = image.planes[1]
-            val vPlane = image.planes[2]
+        val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+        val rotDeg = image.imageInfo.rotationDegrees
 
-            val result = nativeFramer.processYuv420(
-                width = image.width,
-                height = image.height,
-                yBuffer = yPlane.buffer,
-                yRowStride = yPlane.rowStride,
-                uBuffer = uPlane.buffer,
-                vBuffer = vPlane.buffer,
-                uvRowStride = uPlane.rowStride,
-                uvPixelStride = uPlane.pixelStride,
-                rotationDeg = image.imageInfo.rotationDegrees
+        if (image.planes.size < 3) {
+            image.close()
+            return
+        }
+
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+
+        // If user explicitly locked onto a non-face object, use Rust TargetTracker directly.
+        if (isObjectLocked) {
+            try {
+                val result = nativeFramer.processYuv420(
+                    width = image.width,
+                    height = image.height,
+                    yBuffer = yPlane.buffer,
+                    yRowStride = yPlane.rowStride,
+                    uBuffer = uPlane.buffer,
+                    vBuffer = vPlane.buffer,
+                    uvRowStride = uPlane.rowStride,
+                    uvPixelStride = uPlane.pixelStride,
+                    rotationDeg = rotDeg
+                )
+                updateFps()
+                handleFramingResult(result, image, isFront, rotDeg, isLocked = true)
+            } finally {
+                image.close()
+            }
+            return
+        }
+
+        // Keep Rust's YCbCr grid warm so tapping an object locks instantaneously.
+        nativeFramer.refreshGridsYuv420(
+            width = image.width,
+            height = image.height,
+            yBuffer = yPlane.buffer,
+            yRowStride = yPlane.rowStride,
+            uBuffer = uPlane.buffer,
+            vBuffer = vPlane.buffer,
+            uvRowStride = uPlane.rowStride,
+            uvPixelStride = uPlane.pixelStride,
+            rotationDeg = rotDeg
+        )
+
+        val mediaImage = image.image
+        if (mediaImage == null || !mlkitBusy.compareAndSet(false, true)) {
+            // Still feed latest known faces to keep ePTZ animation silky smooth at full FPS!
+            try {
+                val result = nativeFramer.updateDetections(latestFaces)
+                updateFps()
+                handleFramingResult(result, image, isFront, rotDeg, isLocked = isPersonLocked)
+            } finally {
+                image.close()
+            }
+            return
+        }
+
+        val uprightW = if (rotDeg == 90 || rotDeg == 270) image.height.toFloat() else image.width.toFloat()
+        val uprightH = if (rotDeg == 90 || rotDeg == 270) image.width.toFloat() else image.height.toFloat()
+        val inputImage = InputImage.fromMediaImage(mediaImage, rotDeg)
+
+        faceDetector.process(inputImage)
+            .addOnSuccessListener { faces ->
+                val detected = faces.map { face ->
+                    val b = face.boundingBox
+                    SubjectDetection(
+                        bbox = RectF(
+                            (b.left / uprightW).coerceIn(0f, 1f),
+                            (b.top / uprightH).coerceIn(0f, 1f),
+                            (b.right / uprightW).coerceIn(0f, 1f),
+                            (b.bottom / uprightH).coerceIn(0f, 1f)
+                        ),
+                        confidence = 0.98f
+                    )
+                }
+                latestFaces = detected
+                val result = nativeFramer.updateDetections(detected)
+                updateFps()
+                handleFramingResult(result, image, isFront, rotDeg, isLocked = isPersonLocked)
+            }
+            .addOnFailureListener {
+                val result = nativeFramer.updateDetections(emptyList())
+                updateFps()
+                handleFramingResult(result, image, isFront, rotDeg, isLocked = false)
+            }
+            .addOnCompleteListener {
+                mlkitBusy.set(false)
+                image.close()
+            }
+    }
+
+    private fun handleFramingResult(
+        result: FramingResult?,
+        image: ImageProxy,
+        isFront: Boolean,
+        rotDeg: Int,
+        isLocked: Boolean
+    ) {
+        if (result == null) return
+
+        if (isRecording && image.planes.size >= 3) {
+            try {
+                val cropToRecord = if (autoFrameEnabled) result.crop else RectF(0f, 0f, 1f, 1f)
+                writeFrameToRecorder(
+                    width = image.width,
+                    height = image.height,
+                    yBuf = image.planes[0].buffer,
+                    yRowStride = image.planes[0].rowStride,
+                    uBuf = image.planes[1].buffer,
+                    vBuf = image.planes[2].buffer,
+                    uvRowStride = image.planes[1].rowStride,
+                    uvPixelStride = image.planes[1].pixelStride,
+                    rotationDeg = rotDeg,
+                    mirrorX = isFront,
+                    crop = cropToRecord
+                )
+            } catch (_: Exception) {}
+        }
+
+        runOnUiThread {
+            if (autoFrameEnabled) {
+                applyVirtualPtzTransform(result, isFront)
+            } else {
+                resetPreviewTransform()
+            }
+
+            binding.overlayView.updateResult(
+                result = result,
+                isFrontCamera = isFront,
+                hudEnabled = hudEnabled,
+                isTargetLocked = isLocked,
+                scale = currentScale,
+                tx = currentTx,
+                ty = currentTy
             )
 
-            updateFps()
-
-            if (result != null) {
-                val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
-                binding.overlayView.updateResult(result, isFront, hudEnabled, isTapTargetLocked)
-
-                if (isRecording) {
-                    val cropToRecord = if (autoFrameEnabled) result.crop else RectF(0f, 0f, 1f, 1f)
-                    writeFrameToRecorder(
-                        width = image.width,
-                        height = image.height,
-                        yBuf = yPlane.buffer,
-                        yRowStride = yPlane.rowStride,
-                        uBuf = uPlane.buffer,
-                        vBuf = vPlane.buffer,
-                        uvRowStride = uPlane.rowStride,
-                        uvPixelStride = uPlane.pixelStride,
-                        rotationDeg = image.imageInfo.rotationDegrees,
-                        mirrorX = isFront,
-                        crop = cropToRecord
-                    )
-                }
-
-                runOnUiThread {
-                    if (autoFrameEnabled) {
-                        applyVirtualPtzTransform(result, isFront)
-                    }
-                    val status = if (result.trackingLocked) "TRACKING" else "SCANNING"
-                    binding.tvTelemetry.text = String.format(
-                        Locale.US,
-                        "%s · %.1fx · %.0f FPS",
-                        status,
-                        result.zoom,
-                        currentFps
-                    )
-                    if (isRecording) {
-                        val elapsedSec = ((System.currentTimeMillis() - recordStartMs) / 1000L).coerceAtLeast(0L)
-                        val mins = elapsedSec / 60
-                        val secs = elapsedSec % 60
-                        binding.tvRecTimer.text = String.format(Locale.US, "● REC %02d:%02d", mins, secs)
-                    }
-                }
+            val label = when {
+                isObjectLocked -> "OBJECT"
+                isPersonLocked -> "LOCKED"
+                result.detections.size >= 2 && currentMode == FramingMode.GROUP -> "${result.detections.size} FACES"
+                result.trackingLocked -> "TRACKING"
+                else -> "SCANNING"
             }
-        } finally {
-            image.close()
+            binding.tvTelemetry.text = String.format(
+                Locale.US,
+                "%s · %.1fx · %.0f FPS",
+                label,
+                result.zoom,
+                currentFps
+            )
+            if (isRecording) {
+                val elapsedSec = ((System.currentTimeMillis() - recordStartMs) / 1000L).coerceAtLeast(0L)
+                val mins = elapsedSec / 60
+                val secs = elapsedSec % 60
+                binding.tvRecTimer.text = String.format(Locale.US, "● REC %02d:%02d", mins, secs)
+            }
         }
     }
 
@@ -417,9 +589,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             recorder.apply {
-                if (hasAudio) {
-                    setAudioSource(MediaRecorder.AudioSource.MIC)
-                }
+                if (hasAudio) setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setVideoEncoder(MediaRecorder.VideoEncoder.H264)
@@ -461,18 +631,9 @@ class MainActivity : AppCompatActivity() {
             if (!isRecording) return
             isRecording = false
             uriToFinalize = recordUri
-            try {
-                mediaRecorder?.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                mediaRecorder?.release()
-            } catch (_: Exception) {
-            }
-            try {
-                recordPfd?.close()
-            } catch (_: Exception) {
-            }
+            try { mediaRecorder?.stop() } catch (_: Exception) {}
+            try { mediaRecorder?.release() } catch (_: Exception) {}
+            try { recordPfd?.close() } catch (_: Exception) {}
             mediaRecorder = null
             recordSurface = null
             recordPfd = null
@@ -481,9 +642,7 @@ class MainActivity : AppCompatActivity() {
 
         if (uriToFinalize != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val done = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
-                }
+                val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
                 contentResolver.update(uriToFinalize, done, null, null)
             }
             lastSavedUri = uriToFinalize
@@ -510,20 +669,8 @@ class MainActivity : AppCompatActivity() {
     ) {
         recordRgbaBuffer.clear()
         val ok = nativeFramer.renderCroppedRgba(
-            width,
-            height,
-            yBuf,
-            yRowStride,
-            uBuf,
-            vBuf,
-            uvRowStride,
-            uvPixelStride,
-            rotationDeg,
-            mirrorX,
-            crop,
-            recordRgbaBuffer,
-            recWidth,
-            recHeight
+            width, height, yBuf, yRowStride, uBuf, vBuf, uvRowStride, uvPixelStride,
+            rotationDeg, mirrorX, crop, recordRgbaBuffer, recWidth, recHeight
         )
         if (!ok) return
 
@@ -536,8 +683,7 @@ class MainActivity : AppCompatActivity() {
                 val canvas = surface.lockCanvas(null)
                 canvas.drawBitmap(recordBitmap, 0f, 0f, null)
                 surface.unlockCanvasAndPost(canvas)
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -549,12 +695,16 @@ class MainActivity : AppCompatActivity() {
         val cropCenterX = if (isFront) 1f - result.crop.centerX() else result.crop.centerX()
         val cropCenterY = result.crop.centerY()
 
-        val scale = result.zoom.coerceIn(1.0f, 2.5f)
+        val scale = result.zoom.coerceIn(1.0f, 2.8f)
         val maxTranslateX = viewW * (scale - 1f) * 0.5f
         val maxTranslateY = viewH * (scale - 1f) * 0.5f
 
         val tx = ((0.5f - cropCenterX) * viewW * scale).coerceIn(-maxTranslateX, maxTranslateX)
         val ty = ((0.5f - cropCenterY) * viewH * scale).coerceIn(-maxTranslateY, maxTranslateY)
+
+        currentScale = scale
+        currentTx = tx
+        currentTy = ty
 
         binding.previewView.scaleX = scale
         binding.previewView.scaleY = scale
@@ -563,6 +713,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetPreviewTransform() {
+        currentScale = 1f
+        currentTx = 0f
+        currentTy = 0f
         binding.previewView.scaleX = 1f
         binding.previewView.scaleY = 1f
         binding.previewView.translationX = 0f
@@ -582,9 +735,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isRecording) {
-            stopRecording()
-        }
+        if (isRecording) stopRecording()
+        faceDetector.close()
         cameraExecutor.shutdown()
         nativeFramer.close()
     }
