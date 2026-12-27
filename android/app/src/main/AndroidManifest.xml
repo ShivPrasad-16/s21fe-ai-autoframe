@@ -6,7 +6,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="S21 FE AI AutoFrame"
+        android:label="AI Based Auto Framing"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.Dark.NoActionBar">
         <activity
