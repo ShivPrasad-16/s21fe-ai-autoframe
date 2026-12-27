@@ -6,13 +6,14 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
+    <!-- Full-bleed Camera Viewfinder -->
     <FrameLayout
         android:id="@+id/previewContainer"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:clipChildren="true"
         android:clipToPadding="true"
-        app:layout_constraintBottom_toTopOf="@id/controlPanel"
+        app:layout_constraintBottom_toTopOf="@id/samsungControlDeck"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -28,22 +29,73 @@
             android:layout_height="match_parent" />
     </FrameLayout>
 
-    <TextView
-        android:id="@+id/tvTelemetry"
-        android:layout_width="wrap_content"
+    <!-- Top Samsung Camera Status & Quick Toggles -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="40dp"
-        android:background="#B3111827"
+        android:layout_marginTop="36dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingHorizontal="14dp"
-        android:paddingVertical="8dp"
-        android:text="INITIALIZING RUST AI..."
-        android:textColor="#E5E7EB"
-        android:textSize="13sp"
-        android:textStyle="bold"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toTopOf="parent">
 
+        <TextView
+            android:id="@+id/tvTelemetry"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="#80000000"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:text="READY"
+            android:textColor="#F3F4F6"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnToggleAutoFrame"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="#99111827"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:text="AUTO: ON"
+            android:textColor="#FFD600"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnManualFocus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="#99111827"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:text="AF"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnToggleHud"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="#99111827"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:text="HUD"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Live Recording Timer Pill -->
     <TextView
         android:id="@+id/tvRecTimer"
         android:layout_width="wrap_content"
@@ -54,160 +106,219 @@
         android:paddingVertical="4dp"
         android:text="● REC 00:00"
         android:textColor="#FFFFFF"
-        android:textSize="13sp"
+        android:textSize="12sp"
         android:textStyle="bold"
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/tvTelemetry" />
+        app:layout_constraintTop_toBottomOf="@id/topBar" />
 
+    <!-- Tap-to-Lock Unlock Pill -->
+    <TextView
+        android:id="@+id/btnUnlockTarget"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="#CCFFD600"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:text="TARGET LOCKED · TAP TO UNLOCK"
+        android:textColor="#000000"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/manualFocusContainer"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <!-- Floating Manual Focus Slider -->
     <LinearLayout
-        android:id="@+id/controlPanel"
+        android:id="@+id/manualFocusContainer"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:background="#111827"
+        android:layout_marginHorizontal="20dp"
+        android:layout_marginBottom="8dp"
+        android:background="#B3000000"
         android:orientation="vertical"
-        android:padding="16dp"
-        app:layout_constraintBottom_toBottomOf="parent"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/samsungControlDeck"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
-
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/chipGroupMode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            app:selectionRequired="true"
-            app:singleSelection="true">
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipSolo"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:checked="true"
-                android:text="Solo" />
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipGroup"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Group" />
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipPresenter"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Presenter" />
-        </com.google.android.material.chip.ChipGroup>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.google.android.material.chip.Chip
-                android:id="@+id/chipManualFocus"
-                style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Manual Focus" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnUnlockTarget"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:text="Unlock Target"
-                android:textSize="11sp"
-                android:visibility="gone" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/manualFocusContainer"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Manual Focus Distance (Far ↔ Near)"
-                android:textColor="#9CA3AF"
-                android:textSize="12sp" />
-
-            <com.google.android.material.slider.Slider
-                android:id="@+id/sliderManualFocus"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:value="2.0"
-                android:valueFrom="0.0"
-                android:valueTo="10.0" />
-        </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Gimbal Smoothing"
-            android:textColor="#9CA3AF"
-            android:textSize="12sp" />
+            android:text="Manual Focus (Far ↔ Near)"
+            android:textColor="#FFD600"
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
         <com.google.android.material.slider.Slider
-            android:id="@+id/sliderSmoothing"
+            android:id="@+id/sliderManualFocus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:value="0.78"
-            android:valueFrom="0.20"
-            android:valueTo="0.95" />
+            android:value="2.0"
+            android:valueFrom="0.0"
+            android:valueTo="10.0" />
+    </LinearLayout>
 
+    <!-- Bottom Samsung One UI Camera Control Deck -->
+    <LinearLayout
+        android:id="@+id/samsungControlDeck"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="#000000"
+        android:orientation="vertical"
+        android:paddingTop="10dp"
+        android:paddingBottom="18dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <!-- Samsung Mode Selector Tabs -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="horizontal">
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingBottom="12dp">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnRecord"
+            <TextView
+                android:id="@+id/tabSolo"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:backgroundTint="#DC2626"
-                android:text="REC"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="4dp"
+                android:text="SOLO"
+                android:textColor="#9CA3AF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleAutoFrame"
+            <TextView
+                android:id="@+id/tabPresenter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="4dp"
+                android:text="PRESENTER"
+                android:textColor="#FFD600"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="4dp"
+                android:text="GROUP"
+                android:textColor="#9CA3AF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Center Shutter Row: Gallery (Left) | Record (Center) | Flip (Right) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="24dp">
+
+            <!-- Left: Gallery -->
+            <LinearLayout
+                android:id="@+id/btnGalleryWrap"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:text="Auto: ON"
-                android:textSize="12sp" />
+                android:gravity="center"
+                android:orientation="vertical">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSwitchCamera"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:text="Flip"
-                android:textSize="12sp" />
+                <ImageButton
+                    android:id="@+id/btnGallery"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_circle_button"
+                    android:contentDescription="Gallery"
+                    android:padding="11dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_menu_gallery"
+                    app:tint="#FFFFFF" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleHud"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Gallery"
+                    android:textColor="#D1D5DB"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Center: Record Shutter -->
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:text="HUD"
-                android:textSize="12sp" />
+                android:layout_weight="1"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <FrameLayout
+                    android:id="@+id/btnRecord"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:background="@drawable/bg_shutter_ring"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <View
+                        android:id="@+id/shutterInner"
+                        android:layout_width="54dp"
+                        android:layout_height="54dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_shutter_dot" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/tvRecordLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Record"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Right: Flip Camera -->
+            <LinearLayout
+                android:id="@+id/btnFlipWrap"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageButton
+                    android:id="@+id/btnSwitchCamera"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_circle_button"
+                    android:contentDescription="Flip Camera"
+                    android:padding="11dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_menu_rotate"
+                    app:tint="#FFFFFF" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Flip"
+                    android:textColor="#D1D5DB"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
