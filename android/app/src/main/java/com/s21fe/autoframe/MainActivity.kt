@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -13,12 +15,19 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Size
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -45,6 +54,10 @@ class MainActivity : AppCompatActivity() {
     private var smoothing = 0.78f
     private var autoFrameEnabled = true
     private var hudEnabled = true
+    private var isTapTargetLocked = false
+    private var isManualFocus = false
+    private var manualFocusDistance = 2.0f
+    private var boundCamera: Camera? = null
 
     private var fpsFrameCount = 0
     private var fpsLastTimestampNs = System.nanoTime()
@@ -121,6 +134,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 CameraSelector.LENS_FACING_FRONT
             }
+            isTapTargetLocked = false
+            binding.btnUnlockTarget.visibility = View.GONE
             nativeFramer.reset()
             startCamera()
         }
@@ -143,6 +158,94 @@ class MainActivity : AppCompatActivity() {
             smoothing = value
             nativeFramer.setConfig(currentMode, smoothing, 2.5f)
         })
+
+        binding.chipManualFocus.setOnCheckedChangeListener { _, isChecked ->
+            isManualFocus = isChecked
+            binding.manualFocusContainer.visibility = if (isChecked) View.VISIBLE else View.GONE
+            applyFocusSettings()
+        }
+
+        binding.sliderManualFocus.addOnChangeListener(Slider.OnChangeListener { _, value, _ ->
+            manualFocusDistance = value
+            if (isManualFocus) {
+                applyFocusSettings()
+            }
+        })
+
+        binding.btnUnlockTarget.setOnClickListener {
+            clearTargetLock()
+        }
+
+        binding.overlayView.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_UP) {
+                handleTapToTrackAndFocus(event.x, event.y)
+            }
+            true
+        }
+    }
+
+    private fun clearTargetLock() {
+        isTapTargetLocked = false
+        nativeFramer.clearTarget()
+        binding.btnUnlockTarget.visibility = View.GONE
+        Toast.makeText(this, "Switched to Auto Tracking", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleTapToTrackAndFocus(touchX: Float, touchY: Float) {
+        val viewW = binding.previewView.width.toFloat()
+        val viewH = binding.previewView.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return
+
+        // Map screen tap back through current PreviewView scale & translation.
+        val scale = binding.previewView.scaleX.coerceAtLeast(1f)
+        val tx = binding.previewView.translationX
+        val ty = binding.previewView.translationY
+
+        val unscaledX = (touchX - viewW * 0.5f - tx) / scale + viewW * 0.5f
+        val unscaledY = (touchY - viewH * 0.5f - ty) / scale + viewH * 0.5f
+
+        val viewNormX = (unscaledX / viewW).coerceIn(0f, 1f)
+        val viewNormY = (unscaledY / viewH).coerceIn(0f, 1f)
+        val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+        val rustNormX = if (isFront) 1f - viewNormX else viewNormX
+
+        nativeFramer.lockTarget(rustNormX, viewNormY)
+        isTapTargetLocked = true
+        binding.btnUnlockTarget.visibility = View.VISIBLE
+
+        if (!isManualFocus) {
+            val factory = binding.previewView.meteringPointFactory
+            val point = factory.createPoint(touchX, touchY)
+            val action = FocusMeteringAction.Builder(point).build()
+            boundCamera?.cameraControl?.startFocusAndMetering(action)
+        }
+        Toast.makeText(this, "Target locked — tracking movement", Toast.LENGTH_SHORT).show()
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyFocusSettings() {
+        val cam = boundCamera ?: return
+        val cam2 = Camera2CameraControl.from(cam.cameraControl)
+        val options = if (isManualFocus) {
+            CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_OFF
+                )
+                .setCaptureRequestOption(
+                    CaptureRequest.LENS_FOCUS_DISTANCE,
+                    manualFocusDistance
+                )
+                .build()
+        } else {
+            CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                )
+                .build()
+        }
+        cam2.setCaptureRequestOptions(options)
     }
 
     private fun startCamera() {
@@ -170,7 +273,8 @@ class MainActivity : AppCompatActivity() {
                 .build()
 
             cameraProvider.unbindAll()
-            cameraProvider.bindToLifecycle(this, selector, preview, imageAnalysis)
+            boundCamera = cameraProvider.bindToLifecycle(this, selector, preview, imageAnalysis)
+            applyFocusSettings()
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -197,7 +301,7 @@ class MainActivity : AppCompatActivity() {
 
             if (result != null) {
                 val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
-                binding.overlayView.updateResult(result, isFront, hudEnabled)
+                binding.overlayView.updateResult(result, isFront, hudEnabled, isTapTargetLocked)
 
                 if (isRecording) {
                     val cropToRecord = if (autoFrameEnabled) result.crop else RectF(0f, 0f, 1f, 1f)
