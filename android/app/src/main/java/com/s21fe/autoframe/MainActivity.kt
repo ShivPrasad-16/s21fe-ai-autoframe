@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     // Latest detected faces (upright normalized coords) for tap-to-select person vs object.
     @Volatile private var latestFaces: List<SubjectDetection> = emptyList()
     private val mlkitBusy = AtomicBoolean(false)
+    @Volatile private var consecutiveNoFaceFrames = 0
 
     // Current PreviewView transform so overlay stays glued to zoomed subjects.
     @Volatile private var currentScale = 1f
@@ -120,7 +121,7 @@ class MainActivity : AppCompatActivity() {
 
         val detectorOptions = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setMinFaceSize(0.08f)
+            .setMinFaceSize(0.05f)
             .enableTracking()
             .build()
         faceDetector = FaceDetection.getClient(detectorOptions)
@@ -168,6 +169,8 @@ class MainActivity : AppCompatActivity() {
                 CameraSelector.LENS_FACING_FRONT
             }
             clearTargetLock(showToast = false)
+            latestFaces = emptyList()
+            consecutiveNoFaceFrames = 0
             nativeFramer.reset()
             startCamera()
         }
@@ -338,8 +341,8 @@ class MainActivity : AppCompatActivity() {
     private fun applyFocusSettings() {
         val cam = boundCamera ?: return
         val cam2 = Camera2CameraControl.from(cam.cameraControl)
-        val options = if (isManualFocus) {
-            CaptureRequestOptions.Builder()
+        if (isManualFocus) {
+            val options = CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(
                     CaptureRequest.CONTROL_AF_MODE,
                     CameraMetadata.CONTROL_AF_MODE_OFF
@@ -349,15 +352,11 @@ class MainActivity : AppCompatActivity() {
                     manualFocusDistance
                 )
                 .build()
+            cam2.setCaptureRequestOptions(options)
         } else {
-            CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                )
-                .build()
+            // Clear overrides so Samsung's back-camera Dual-Pixel AF runs natively.
+            cam2.clearCaptureRequestOptions()
         }
-        cam2.setCaptureRequestOptions(options)
     }
 
     private fun startCamera() {
@@ -472,7 +471,29 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 latestFaces = detected
-                val result = nativeFramer.updateDetections(detected)
+                val result = if (detected.isNotEmpty()) {
+                    consecutiveNoFaceFrames = 0
+                    nativeFramer.updateDetections(detected)
+                } else {
+                    consecutiveNoFaceFrames++
+                    // If no face is visible (e.g. back camera subject turned away or object),
+                    // fall back to Rust motion/subject tracking after a brief grace period.
+                    if (!isPersonLocked && consecutiveNoFaceFrames > 8 && image.planes.size >= 3) {
+                        nativeFramer.processYuv420(
+                            width = image.width,
+                            height = image.height,
+                            yBuffer = image.planes[0].buffer,
+                            yRowStride = image.planes[0].rowStride,
+                            uBuffer = image.planes[1].buffer,
+                            vBuffer = image.planes[2].buffer,
+                            uvRowStride = image.planes[1].rowStride,
+                            uvPixelStride = image.planes[1].pixelStride,
+                            rotationDeg = rotDeg
+                        )
+                    } else {
+                        nativeFramer.updateDetections(emptyList())
+                    }
+                }
                 updateFps()
                 handleFramingResult(result, image, isFront, rotDeg, isLocked = isPersonLocked)
             }
