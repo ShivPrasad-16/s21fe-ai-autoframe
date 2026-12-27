@@ -1,0 +1,43 @@
+name: Rust & Android CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  rust-test-and-arm64-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust & aarch64-linux-android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Run Rust unit tests
+        working-directory: rust
+        run: cargo test --verbose
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cross-compile libautoframe_core.so for arm64-v8a
+        working-directory: rust
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
+        run: |
+          if [ ! -f "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" ]; then
+            sdkmanager "ndk;26.3.11579264"
+          fi
+          cargo build --target aarch64-linux-android --release
+          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libautoframe_core.so ../android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Upload ARM64 shared library artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libautoframe_core-arm64-v8a
+          path: android/app/src/main/jniLibs/arm64-v8a/libautoframe_core.so
