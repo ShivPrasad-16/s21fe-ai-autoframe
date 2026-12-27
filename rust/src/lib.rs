@@ -1,4 +1,4 @@
-//! `autoframe_core` — Real-time AI Auto-Framing engine in pure Rust for Samsung Galaxy S21 FE.
+//! `autoframe_core` — Real-time AI Auto-Framing (ePTZ) engine in pure Rust for Samsung Galaxy S21 FE.
 
 pub mod detector;
 pub mod framer;
@@ -11,9 +11,10 @@ use std::time::Instant;
 use detector::SubjectDetector;
 use framer::AutoFramer;
 use tracker::TargetTracker;
-use types::{FramingConfig, FramingState};
+use types::{Detection, FramingConfig, FramingState};
 
-/// High-level engine combining real-time subject detection, tap-to-lock tracking, and virtual PTZ auto-framing.
+/// High-level engine combining neural/external face detections, tap-to-lock object tracking,
+/// fallback motion detection, and Sony/Samsung-style ePTZ auto-framing.
 pub struct AutoFrameEngine {
     detector: SubjectDetector,
     framer: AutoFramer,
@@ -43,8 +44,16 @@ impl AutoFrameEngine {
         self.tracker.clear();
     }
 
-    /// Locks tracking onto whatever person or object is at upright normalized `(norm_x, norm_y)`.
+    /// Selects the closest detected person to `(norm_x, norm_y)` for sticky multi-person lock.
+    pub fn select_person_anchor(&mut self, norm_x: f32, norm_y: f32) {
+        self.tracker.clear();
+        self.framer
+            .set_preferred_anchor(Some((norm_x.clamp(0.0, 1.0), norm_y.clamp(0.0, 1.0))));
+    }
+
+    /// Locks visual appearance tracking onto whatever object/person is at `(norm_x, norm_y)`.
     pub fn lock_target_at(&mut self, norm_x: f32, norm_y: f32) {
+        self.framer.set_preferred_anchor(None);
         let (gw, gh) = self.detector.grid_dims();
         let (luma, cb, cr, _) = self.detector.grids();
         self.tracker.lock_at(
@@ -60,13 +69,30 @@ impl AutoFrameEngine {
 
     pub fn clear_target_lock(&mut self) {
         self.tracker.clear();
+        self.framer.set_preferred_anchor(None);
     }
 
     pub fn is_target_locked(&self) -> bool {
         self.tracker.is_locked()
     }
 
-    /// Processes one `YUV_420_888` camera frame and returns the smoothed framing state.
+    /// Updates framing using external neural detections (e.g. ML Kit Face Detection).
+    /// Returns smoothed ePTZ crop, zoom, and active detections.
+    pub fn update_with_detections(&mut self, detections: Vec<Detection>) -> FramingState {
+        let start = Instant::now();
+        let (crop, zoom, tracking_locked) = self.framer.update(&detections);
+        let process_time_us = start.elapsed().as_micros() as u64;
+
+        FramingState {
+            crop,
+            zoom,
+            tracking_locked,
+            process_time_us,
+            detections,
+        }
+    }
+
+    /// Processes one `YUV_420_888` camera frame using the built-in Rust detector/tracker.
     #[allow(clippy::too_many_arguments)]
     pub fn process_yuv420(
         &mut self,
@@ -115,12 +141,40 @@ impl AutoFrameEngine {
             detections,
         }
     }
+
+    /// Updates only the internal YCbCr grids (used when ML Kit drives auto-framing so tap-to-lock
+    /// on non-face objects always has a fresh frame ready!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh_grids_yuv420(
+        &mut self,
+        width: usize,
+        height: usize,
+        y_plane: &[u8],
+        y_row_stride: usize,
+        u_plane: &[u8],
+        v_plane: &[u8],
+        uv_row_stride: usize,
+        uv_pixel_stride: usize,
+        rotation_deg: i32,
+    ) {
+        self.detector.update_grids_yuv420(
+            width,
+            height,
+            y_plane,
+            y_row_stride,
+            u_plane,
+            v_plane,
+            uv_row_stride,
+            uv_pixel_stride,
+            rotation_deg,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Detection, FramingMode, Rect};
+    use crate::types::{CropTightness, Detection, FramingMode, Rect, TrackingSpeed};
 
     fn make_synthetic_yuv_with_face(
         width: usize,
@@ -130,26 +184,24 @@ mod tests {
         face_w: usize,
         face_h: usize,
     ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        // Cool blue-gray background (non-skin).
         let mut y = vec![70u8; width * height];
         let uv_w = width / 2;
         let uv_h = height / 2;
         let mut u = vec![145u8; uv_w * uv_h];
         let mut v = vec![110u8; uv_w * uv_h];
 
-        // Paint a synthetic skin-tone face with darker eye band.
         for py in face_y..(face_y + face_h).min(height) {
             let rel_y = (py - face_y) as f32 / face_h as f32;
             let luma = if (0.25..=0.42).contains(&rel_y) {
-                110u8 // eye/brow band
+                110u8
             } else {
-                175u8 // cheeks/forehead
+                175u8
             };
             for px in face_x..(face_x + face_w).min(width) {
                 y[py * width + px] = luma;
                 let uv_idx = (py / 2) * uv_w + (px / 2);
-                u[uv_idx] = 105; // Cb skin center
-                v[uv_idx] = 152; // Cr skin center
+                u[uv_idx] = 105;
+                v[uv_idx] = 152;
             }
         }
         (y, u, v)
@@ -163,73 +215,121 @@ mod tests {
 
         let mut engine = AutoFrameEngine::new(FramingConfig {
             mode: FramingMode::Solo,
-            smoothing: 0.5,
+            tightness: CropTightness::Medium,
+            speed: TrackingSpeed::Fast,
             ..FramingConfig::default()
         });
 
         let mut last_state = None;
-        for _ in 0..12 {
+        for _ in 0..15 {
             last_state = Some(engine.process_yuv420(w, h, &y, w, &u, &v, w / 2, 1, 0));
         }
 
         let state = last_state.unwrap();
         assert!(state.tracking_locked, "Expected subject lock");
-        assert!(state.zoom > 1.05, "Expected virtual zoom > 1.05, got {}", state.zoom);
+        assert!(
+            state.zoom > 1.2,
+            "Expected virtual zoom > 1.2, got {}",
+            state.zoom
+        );
         let (cx, _) = state.crop.center();
-        assert!(cx > 0.55, "Expected crop panned right toward subject, got cx={cx}");
+        assert!(
+            cx > 0.55,
+            "Expected crop panned right toward subject, got cx={cx}"
+        );
     }
 
     #[test]
     fn group_mode_frames_multiple_subjects() {
         let mut framer = AutoFramer::new(FramingConfig {
             mode: FramingMode::Group,
-            smoothing: 0.1,
+            speed: TrackingSpeed::Fast,
             deadzone: 0.0,
             ..FramingConfig::default()
         });
 
         let dets = vec![
             Detection {
-                bbox: Rect::new(0.15, 0.30, 0.14, 0.18),
-                confidence: 0.85,
-                motion_score: 0.1,
+                bbox: Rect::new(0.10, 0.30, 0.14, 0.18),
+                confidence: 0.95,
+                motion_score: 0.0,
             },
             Detection {
-                bbox: Rect::new(0.70, 0.32, 0.14, 0.18),
-                confidence: 0.82,
-                motion_score: 0.1,
+                bbox: Rect::new(0.75, 0.32, 0.14, 0.18),
+                confidence: 0.95,
+                motion_score: 0.0,
             },
         ];
 
         let mut crop = Rect::FULL_FRAME;
-        for _ in 0..15 {
+        for _ in 0..25 {
             let (c, _, locked) = framer.update(&dets);
             assert!(locked);
             crop = c;
         }
-        assert!(crop.width > 0.75, "Group crop should stay wide enough for both subjects: {}", crop.width);
+        assert!(
+            crop.width > 0.80,
+            "Group crop should stay wide enough for both subjects: {}",
+            crop.width
+        );
+    }
+
+    #[test]
+    fn close_tightness_zooms_more_than_wide() {
+        let face = vec![Detection {
+            bbox: Rect::new(0.60, 0.28, 0.14, 0.16),
+            confidence: 0.98,
+            motion_score: 0.0,
+        }];
+
+        let mut close_framer = AutoFramer::new(FramingConfig {
+            mode: FramingMode::Solo,
+            tightness: CropTightness::Close,
+            speed: TrackingSpeed::Fast,
+            ..FramingConfig::default()
+        });
+        let mut wide_framer = AutoFramer::new(FramingConfig {
+            mode: FramingMode::Solo,
+            tightness: CropTightness::Wide,
+            speed: TrackingSpeed::Fast,
+            ..FramingConfig::default()
+        });
+
+        let mut close_z = 1.0;
+        let mut wide_z = 1.0;
+        for _ in 0..30 {
+            close_z = close_framer.update(&face).1;
+            wide_z = wide_framer.update(&face).1;
+        }
+        assert!(
+            close_z > wide_z + 0.3,
+            "Expected Close zoom ({close_z}) > Wide zoom ({wide_z}) + 0.3"
+        );
     }
 
     #[test]
     fn resets_to_full_frame_after_hold_expires() {
         let mut framer = AutoFramer::new(FramingConfig {
             hold_frames: 2,
-            smoothing: 0.2,
+            speed: TrackingSpeed::Fast,
             ..FramingConfig::default()
         });
         let dets = vec![Detection {
             bbox: Rect::new(0.4, 0.4, 0.15, 0.18),
-            confidence: 0.9,
+            confidence: 0.95,
             motion_score: 0.0,
         }];
-        for _ in 0..5 {
+        for _ in 0..10 {
             framer.update(&dets);
         }
         let mut zoom = 2.0;
-        for _ in 0..20 {
+        for _ in 0..35 {
             let (_, z, _) = framer.update(&[]);
             zoom = z;
         }
-        assert!(zoom < 1.1, "Expected zoom to return near 1.0 after hold, got {zoom}");
+        assert!(
+            zoom < 1.1,
+            "Expected zoom to return near 1.0 after hold, got {zoom}"
+        );
     }
 }
