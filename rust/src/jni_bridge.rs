@@ -1,0 +1,197 @@
+//! Zero-dependency JNI bridge for Android (`com.s21fe.autoframe.NativeAutoFramer`).
+//!
+//! Uses `GetDirectBufferAddress` for zero-copy access to CameraX `ImageProxy` Y/U/V
+//! `ByteBuffer` planes and writes the resulting crop + detections into a pre-allocated
+//! Kotlin `FloatArray`.
+
+#![allow(non_snake_case, non_camel_case_types)]
+
+use std::ffi::c_void;
+use std::slice;
+
+use crate::types::{FramingConfig, FramingMode};
+use crate::AutoFrameEngine;
+
+pub type jint = i32;
+pub type jlong = i64;
+pub type jfloat = f32;
+pub type jsize = i32;
+pub type jobject = *mut c_void;
+pub type jfloatArray = *mut c_void;
+
+/// Minimal JNIEnv vtable layout (indices match standard Android NDK `jni.h`).
+#[repr(C)]
+pub struct JNINativeInterface {
+    _reserved0: *mut c_void,
+    _reserved1: *mut c_void,
+    _reserved2: *mut c_void,
+    _reserved3: *mut c_void,
+    _pad1: [*mut c_void; 192], // indices 4..195
+    GetArrayLength: Option<unsafe extern "C" fn(env: *mut JNIEnv, array: jfloatArray) -> jsize>,
+    _pad2: [*mut c_void; 14], // indices 197..210
+    SetFloatArrayRegion: Option<
+        unsafe extern "C" fn(
+            env: *mut JNIEnv,
+            array: jfloatArray,
+            start: jsize,
+            len: jsize,
+            buf: *const jfloat,
+        ),
+    >,
+    _pad3: [*mut c_void; 17], // indices 212..228
+    GetDirectBufferAddress:
+        Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> *mut c_void>,
+    GetDirectBufferCapacity: Option<unsafe extern "C" fn(env: *mut JNIEnv, buf: jobject) -> jlong>,
+}
+
+pub type JNIEnv = *const JNINativeInterface;
+
+#[no_mangle]
+pub extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeCreate(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    mode: jint,
+    smoothing: jfloat,
+    max_zoom: jfloat,
+) -> jlong {
+    let config = FramingConfig {
+        mode: FramingMode::from_i32(mode),
+        smoothing: smoothing.clamp(0.05, 0.95),
+        max_zoom: max_zoom.clamp(1.0, 4.0),
+        ..FramingConfig::default()
+    };
+    let engine = Box::new(AutoFrameEngine::new(config));
+    Box::into_raw(engine) as jlong
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeDestroy(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+) {
+    if handle != 0 {
+        drop(Box::from_raw(handle as *mut AutoFrameEngine));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeSetConfig(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    mode: jint,
+    smoothing: jfloat,
+    max_zoom: jfloat,
+) {
+    if handle == 0 {
+        return;
+    }
+    let engine = &mut *(handle as *mut AutoFrameEngine);
+    let mut cfg = engine.config();
+    cfg.mode = FramingMode::from_i32(mode);
+    cfg.smoothing = smoothing.clamp(0.05, 0.95);
+    cfg.max_zoom = max_zoom.clamp(1.0, 4.0);
+    engine.set_config(cfg);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeReset(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+) {
+    if handle != 0 {
+        let engine = &mut *(handle as *mut AutoFrameEngine);
+        engine.reset();
+    }
+}
+
+/// Processes a `YUV_420_888` frame and writes into `out_array`:
+/// `[cropX, cropY, cropW, cropH, zoom, trackingLocked (0/1), procTimeMs, detCount, (x, y, w, h, conf)...]`
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeProcessYuv420(
+    env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    width: jint,
+    height: jint,
+    y_buf: jobject,
+    y_row_stride: jint,
+    u_buf: jobject,
+    v_buf: jobject,
+    uv_row_stride: jint,
+    uv_pixel_stride: jint,
+    rotation_deg: jint,
+    out_array: jfloatArray,
+) -> jint {
+    if handle == 0 || env.is_null() || y_buf.is_null() || u_buf.is_null() || v_buf.is_null() {
+        return -1;
+    }
+
+    let vtable = &*(*env);
+    let (Some(get_addr), Some(get_cap), Some(get_len), Some(set_floats)) = (
+        vtable.GetDirectBufferAddress,
+        vtable.GetDirectBufferCapacity,
+        vtable.GetArrayLength,
+        vtable.SetFloatArrayRegion,
+    ) else {
+        return -2;
+    };
+
+    let y_ptr = get_addr(env, y_buf) as *const u8;
+    let u_ptr = get_addr(env, u_buf) as *const u8;
+    let v_ptr = get_addr(env, v_buf) as *const u8;
+    if y_ptr.is_null() || u_ptr.is_null() || v_ptr.is_null() {
+        return -3;
+    }
+
+    let y_cap = get_cap(env, y_buf).max(0) as usize;
+    let u_cap = get_cap(env, u_buf).max(0) as usize;
+    let v_cap = get_cap(env, v_buf).max(0) as usize;
+
+    let y_slice = slice::from_raw_parts(y_ptr, y_cap);
+    let u_slice = slice::from_raw_parts(u_ptr, u_cap);
+    let v_slice = slice::from_raw_parts(v_ptr, v_cap);
+
+    let engine = &mut *(handle as *mut AutoFrameEngine);
+    let state = engine.process_yuv420(
+        width.max(0) as usize,
+        height.max(0) as usize,
+        y_slice,
+        y_row_stride.max(1) as usize,
+        u_slice,
+        v_slice,
+        uv_row_stride.max(1) as usize,
+        uv_pixel_stride.max(1) as usize,
+        rotation_deg,
+    );
+
+    let mut packed = [0.0f32; 33]; // 8 header floats + up to 5 detections * 5 floats
+    packed[0] = state.crop.x;
+    packed[1] = state.crop.y;
+    packed[2] = state.crop.width;
+    packed[3] = state.crop.height;
+    packed[4] = state.zoom;
+    packed[5] = if state.tracking_locked { 1.0 } else { 0.0 };
+    packed[6] = state.process_time_us as f32 / 1000.0;
+    let det_count = state.detections.len().min(5);
+    packed[7] = det_count as f32;
+
+    for (i, det) in state.detections.iter().take(5).enumerate() {
+        let base = 8 + i * 5;
+        packed[base] = det.bbox.x;
+        packed[base + 1] = det.bbox.y;
+        packed[base + 2] = det.bbox.width;
+        packed[base + 3] = det.bbox.height;
+        packed[base + 4] = det.confidence;
+    }
+
+    let out_len = get_len(env, out_array).max(0) as usize;
+    let write_len = out_len.min(packed.len()) as jsize;
+    if write_len > 0 {
+        set_floats(env, out_array, 0, write_len, packed.as_ptr());
+    }
+
+    0
+}
