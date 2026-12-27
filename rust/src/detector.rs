@@ -15,6 +15,8 @@ pub struct SubjectDetector {
     grid_w: usize,
     grid_h: usize,
     luma: Vec<f32>,
+    cb_grid: Vec<f32>,
+    cr_grid: Vec<f32>,
     prev_luma: Vec<f32>,
     score_map: Vec<f32>,
     motion_map: Vec<f32>,
@@ -31,6 +33,8 @@ impl SubjectDetector {
             grid_w: GRID_W,
             grid_h: GRID_H,
             luma: vec![0.0; n],
+            cb_grid: vec![128.0; n],
+            cr_grid: vec![128.0; n],
             prev_luma: vec![0.0; n],
             score_map: vec![0.0; n],
             motion_map: vec![0.0; n],
@@ -40,9 +44,54 @@ impl SubjectDetector {
         }
     }
 
+    pub fn grid_dims(&self) -> (usize, usize) {
+        (self.grid_w, self.grid_h)
+    }
+
+    pub fn grids(&self) -> (&[f32], &[f32], &[f32], &[f32]) {
+        (&self.luma, &self.cb_grid, &self.cr_grid, &self.motion_map)
+    }
+
     pub fn reset(&mut self) {
         self.has_prev = false;
         self.prev_luma.fill(0.0);
+    }
+
+    /// Updates internal YCbCr + motion grids from `YUV_420_888` planes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_grids_yuv420(
+        &mut self,
+        width: usize,
+        height: usize,
+        y_plane: &[u8],
+        y_row_stride: usize,
+        u_plane: &[u8],
+        v_plane: &[u8],
+        uv_row_stride: usize,
+        uv_pixel_stride: usize,
+        rotation_deg: i32,
+    ) {
+        if width < 16 || height < 16 {
+            return;
+        }
+        self.sample_yuv_to_grid(
+            width,
+            height,
+            y_plane,
+            y_row_stride,
+            u_plane,
+            v_plane,
+            uv_row_stride,
+            uv_pixel_stride,
+            rotation_deg,
+        );
+    }
+
+    /// Runs auto-mode multi-scale person + moving-object detection on the already-sampled grids.
+    pub fn detect_from_grids(&mut self) -> Vec<Detection> {
+        self.build_integral_images();
+        let candidates = self.scan_multiscale();
+        non_max_suppression(candidates, 0.35, 5)
     }
 
     /// Detects subjects from Android `YUV_420_888` planes and returns detections in upright
@@ -64,7 +113,7 @@ impl SubjectDetector {
             return Vec::new();
         }
 
-        self.sample_yuv_to_grid(
+        self.update_grids_yuv420(
             width,
             height,
             y_plane,
@@ -76,9 +125,7 @@ impl SubjectDetector {
             rotation_deg,
         );
 
-        self.build_integral_images();
-        let candidates = self.scan_multiscale();
-        non_max_suppression(candidates, 0.35, 5)
+        self.detect_from_grids()
     }
 
     /// Samples YUV_420_888 directly into the upright analysis grid without full-frame conversion.
@@ -126,17 +173,19 @@ impl SubjectDetector {
                 let prev = self.luma[idx];
                 self.prev_luma[idx] = prev;
                 self.luma[idx] = y_val;
+                self.cb_grid[idx] = cb_val;
+                self.cr_grid[idx] = cr_val;
 
                 let motion = if self.has_prev {
-                    ((y_val - prev).abs() / 48.0).clamp(0.0, 1.0)
+                    ((y_val - prev).abs() / 28.0).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
                 self.motion_map[idx] = motion;
 
-                // Soft Gaussian skin-tone likelihood in YCbCr space + luma validity.
+                // Combine skin-tone likelihood (people) with motion salience (people & moving objects).
                 let skin = skin_likelihood(y_val, cb_val, cr_val);
-                self.score_map[idx] = (skin * 0.85 + motion * 0.15).clamp(0.0, 1.0);
+                self.score_map[idx] = skin.max(motion * 0.85).clamp(0.0, 1.0);
             }
         }
         self.has_prev = true;
@@ -207,7 +256,7 @@ impl SubjectDetector {
                     let inner_mean =
                         Self::box_mean(&self.integral_score, sat_w, x, y, x + win_w, y + win_h);
 
-                    if inner_mean > 0.30 {
+                    if inner_mean > 0.22 {
                         // Center-surround contrast: face region should stand out from immediate ring.
                         let pad_x = (win_w / 3).max(2);
                         let pad_y = (win_h / 3).max(2);
@@ -239,13 +288,13 @@ impl SubjectDetector {
                             y + win_h,
                         );
 
-                        let confidence = (inner_mean * 0.50
+                        let confidence = (inner_mean * 0.45
                             + contrast * 0.30
-                            + facial_contrast * 0.15
-                            + motion * 0.05)
+                            + facial_contrast * 0.10
+                            + motion * 0.15)
                             .clamp(0.0, 1.0);
 
-                        if confidence >= 0.36 {
+                        if confidence >= 0.28 {
                             proposals.push(Detection {
                                 bbox: Rect::new(
                                     x as f32 / gw as f32,
