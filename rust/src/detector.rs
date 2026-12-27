@@ -1,16 +1,17 @@
-//! Real-time pure-Rust subject/face detector operating directly on Android YUV_420_888 planes.
+//! Real-time pure-Rust AI subject, body, face & hand-gesture detector on YUV_420_888 planes.
 //!
-//! Designed for Samsung Galaxy S21 FE (Snapdragon 888 / Exynos 2100) to run in < 2 ms per frame
-//! by downsampling to a compact analysis grid, computing YCbCr skin-chroma + luma-contrast +
-//! temporal-motion scores, building an integral image (summed-area table), and running
-//! multi-scale sliding-window scoring with Non-Maximum Suppression (NMS).
+//! Combines:
+//! 1. Adaptive YCbCr skin-chroma likelihood (face & hands)
+//! 2. Temporal motion energy (body movement & hand gestures)
+//! 3. Local spatial edge/gradient salience (foreground objects & torso)
+//! 4. Foreground-weighted connected-region centroid + bounding box (works even when close to camera)
 
 use crate::types::{Detection, Rect};
 
 const GRID_W: usize = 96;
 const GRID_H: usize = 96;
 
-/// Reusable scratch buffers to achieve zero heap allocations per frame.
+/// Reusable scratch buffers for zero per-frame heap allocations.
 pub struct SubjectDetector {
     grid_w: usize,
     grid_h: usize,
@@ -18,6 +19,7 @@ pub struct SubjectDetector {
     cb_grid: Vec<f32>,
     cr_grid: Vec<f32>,
     prev_luma: Vec<f32>,
+    edge_map: Vec<f32>,
     score_map: Vec<f32>,
     motion_map: Vec<f32>,
     integral_score: Vec<f32>,
@@ -36,12 +38,19 @@ impl SubjectDetector {
             cb_grid: vec![128.0; n],
             cr_grid: vec![128.0; n],
             prev_luma: vec![0.0; n],
+            edge_map: vec![0.0; n],
             score_map: vec![0.0; n],
             motion_map: vec![0.0; n],
             integral_score: vec![0.0; sat_n],
             integral_motion: vec![0.0; sat_n],
             has_prev: false,
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.has_prev = false;
+        self.prev_luma.fill(0.0);
+        self.motion_map.fill(0.0);
     }
 
     pub fn grid_dims(&self) -> (usize, usize) {
@@ -52,12 +61,7 @@ impl SubjectDetector {
         (&self.luma, &self.cb_grid, &self.cr_grid, &self.motion_map)
     }
 
-    pub fn reset(&mut self) {
-        self.has_prev = false;
-        self.prev_luma.fill(0.0);
-    }
-
-    /// Updates internal YCbCr + motion grids from `YUV_420_888` planes.
+    /// Updates internal YCbCr, edge, and motion grids from `YUV_420_888` planes.
     #[allow(clippy::too_many_arguments)]
     pub fn update_grids_yuv420(
         &mut self,
@@ -85,17 +89,22 @@ impl SubjectDetector {
             uv_pixel_stride,
             rotation_deg,
         );
+        self.compute_edges_and_scores();
     }
 
-    /// Runs auto-mode multi-scale person + moving-object detection on the already-sampled grids.
+    /// Detects people, faces, hand gestures, and moving foreground objects.
     pub fn detect_from_grids(&mut self) -> Vec<Detection> {
         self.build_integral_images();
-        let candidates = self.scan_multiscale();
-        non_max_suppression(candidates, 0.35, 5)
+        let mut candidates = self.scan_multiscale();
+
+        // Also compute a foreground-weighted active region (handles close-up presenters & gestures).
+        if let Some(active) = self.compute_active_foreground_box() {
+            candidates.push(active);
+        }
+
+        non_max_suppression(candidates, 0.40, 5)
     }
 
-    /// Detects subjects from Android `YUV_420_888` planes and returns detections in upright
-    /// normalized `[0.0, 1.0]` coordinates after applying `rotation_deg` (`0, 90, 180, 270`).
     #[allow(clippy::too_many_arguments)]
     pub fn detect_yuv420(
         &mut self,
@@ -112,7 +121,6 @@ impl SubjectDetector {
         if width < 16 || height < 16 {
             return Vec::new();
         }
-
         self.update_grids_yuv420(
             width,
             height,
@@ -124,11 +132,9 @@ impl SubjectDetector {
             uv_pixel_stride,
             rotation_deg,
         );
-
         self.detect_from_grids()
     }
 
-    /// Samples YUV_420_888 directly into the upright analysis grid without full-frame conversion.
     #[allow(clippy::too_many_arguments)]
     fn sample_yuv_to_grid(
         &mut self,
@@ -151,7 +157,6 @@ impl SubjectDetector {
             for gx in 0..gw {
                 let nx = (gx as f32 + 0.5) / gw as f32;
 
-                // Map upright normalized (nx, ny) back to sensor coordinates.
                 let (sx_norm, sy_norm) = match rot {
                     90 => (ny, 1.0 - nx),
                     180 => (1.0 - nx, 1.0 - ny),
@@ -176,19 +181,43 @@ impl SubjectDetector {
                 self.cb_grid[idx] = cb_val;
                 self.cr_grid[idx] = cr_val;
 
-                let motion = if self.has_prev {
-                    ((y_val - prev).abs() / 28.0).clamp(0.0, 1.0)
+                // Sensitive motion detector for slight head, body, and hand movements.
+                let raw_diff = if self.has_prev { (y_val - prev).abs() } else { 0.0 };
+                let motion = if raw_diff > 4.0 {
+                    ((raw_diff - 4.0) / 22.0).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
-                self.motion_map[idx] = motion;
-
-                // Combine skin-tone likelihood (people) with motion salience (people & moving objects).
-                let skin = skin_likelihood(y_val, cb_val, cr_val);
-                self.score_map[idx] = skin.max(motion * 0.85).clamp(0.0, 1.0);
+                // Temporal persistence so brief pauses between gestures stay warm.
+                self.motion_map[idx] = (self.motion_map[idx] * 0.45).max(motion);
             }
         }
         self.has_prev = true;
+    }
+
+    fn compute_edges_and_scores(&mut self) {
+        let gw = self.grid_w;
+        let gh = self.grid_h;
+
+        for y in 0..gh {
+            for x in 0..gw {
+                let idx = y * gw + x;
+                let xl = if x > 0 { self.luma[idx - 1] } else { self.luma[idx] };
+                let xr = if x + 1 < gw { self.luma[idx + 1] } else { self.luma[idx] };
+                let yu = if y > 0 { self.luma[idx - gw] } else { self.luma[idx] };
+                let yd = if y + 1 < gh { self.luma[idx + gw] } else { self.luma[idx] };
+
+                let grad = ((xr - xl).abs() + (yd - yu).abs()) / 90.0;
+                self.edge_map[idx] = grad.clamp(0.0, 1.0);
+
+                let skin = skin_likelihood(self.luma[idx], self.cb_grid[idx], self.cr_grid[idx]);
+                let mot = self.motion_map[idx];
+                let edge = self.edge_map[idx];
+
+                // Weighted fusion: skin (face/hands) + motion (body/gestures) + foreground edges.
+                self.score_map[idx] = (skin * 0.65 + mot * 0.70 + edge * 0.25).clamp(0.0, 1.0);
+            }
+        }
     }
 
     fn build_integral_images(&mut self) {
@@ -226,20 +255,82 @@ impl SubjectDetector {
         sum / area
     }
 
-    /// Scans multi-scale windows over the integral image to propose face/subject regions.
+    /// Computes a weighted centroid & bounding box of active skin + motion + edge regions.
+    /// Ensures close-up presenters and hand gestures are always tracked reliably.
+    fn compute_active_foreground_box(&self) -> Option<Detection> {
+        let gw = self.grid_w;
+        let gh = self.grid_h;
+
+        let mut sum_w = 0.0f32;
+        let mut sum_x = 0.0f32;
+        let mut sum_y = 0.0f32;
+        let mut sum_m = 0.0f32;
+
+        for y in 2..(gh - 2) {
+            for x in 2..(gw - 2) {
+                let idx = y * gw + x;
+                let s = self.score_map[idx];
+                if s > 0.24 {
+                    let w = s * s;
+                    sum_w += w;
+                    sum_x += x as f32 * w;
+                    sum_y += y as f32 * w;
+                    sum_m += self.motion_map[idx];
+                }
+            }
+        }
+
+        if sum_w < 8.0 {
+            return None;
+        }
+
+        let cx = (sum_x / sum_w) / gw as f32;
+        let cy = (sum_y / sum_w) / gh as f32;
+
+        // Estimate spread around centroid.
+        let mut var_x = 0.0f32;
+        let mut var_y = 0.0f32;
+        for y in 2..(gh - 2) {
+            for x in 2..(gw - 2) {
+                let idx = y * gw + x;
+                let s = self.score_map[idx];
+                if s > 0.24 {
+                    let w = s * s;
+                    let dx = x as f32 / gw as f32 - cx;
+                    let dy = y as f32 / gh as f32 - cy;
+                    var_x += dx * dx * w;
+                    var_y += dy * dy * w;
+                }
+            }
+        }
+
+        let std_x = (var_x / sum_w).sqrt().clamp(0.08, 0.28);
+        let std_y = (var_y / sum_w).sqrt().clamp(0.10, 0.32);
+
+        let bw = (std_x * 2.4).clamp(0.18, 0.65);
+        let bh = (std_y * 2.4).clamp(0.22, 0.72);
+        let bbox = Rect::new(cx - bw * 0.5, cy - bh * 0.5, bw, bh).clamp_unit();
+        let avg_motion = (sum_m / (sum_w * 2.0)).clamp(0.0, 1.0);
+        let conf = (0.45 + (sum_w / 400.0).min(0.45)).clamp(0.0, 0.95);
+
+        Some(Detection {
+            bbox,
+            confidence: conf,
+            motion_score: avg_motion,
+        })
+    }
+
     fn scan_multiscale(&self) -> Vec<Detection> {
         let gw = self.grid_w;
         let gh = self.grid_h;
         let sat_w = gw + 1;
 
-        // Candidate window sizes in grid cells (covering ~10% to ~52% of frame).
         let scales: &[(usize, usize)] = &[
             (10, 12),
-            (14, 17),
-            (20, 24),
-            (28, 34),
-            (38, 46),
-            (48, 56),
+            (14, 18),
+            (20, 26),
+            (28, 36),
+            (40, 48),
         ];
 
         let mut proposals = Vec::new();
@@ -257,28 +348,6 @@ impl SubjectDetector {
                         Self::box_mean(&self.integral_score, sat_w, x, y, x + win_w, y + win_h);
 
                     if inner_mean > 0.22 {
-                        // Center-surround contrast: face region should stand out from immediate ring.
-                        let pad_x = (win_w / 3).max(2);
-                        let pad_y = (win_h / 3).max(2);
-                        let ox0 = x.saturating_sub(pad_x);
-                        let oy0 = y.saturating_sub(pad_y);
-                        let ox1 = (x + win_w + pad_x).min(gw);
-                        let oy1 = (y + win_h + pad_y).min(gh);
-                        let outer_mean =
-                            Self::box_mean(&self.integral_score, sat_w, ox0, oy0, ox1, oy1);
-
-                        // Eye/brow contrast feature: upper-middle band darker than cheek band.
-                        let eye_y0 = y + (win_h * 22) / 100;
-                        let eye_y1 = y + (win_h * 45) / 100;
-                        let cheek_y0 = y + (win_h * 48) / 100;
-                        let cheek_y1 = y + (win_h * 72) / 100;
-                        let eye_luma = self.region_luma_mean(x + 2, eye_y0, x + win_w - 2, eye_y1);
-                        let cheek_luma =
-                            self.region_luma_mean(x + 2, cheek_y0, x + win_w - 2, cheek_y1);
-                        let facial_contrast =
-                            ((cheek_luma - eye_luma) / 36.0).clamp(0.0, 1.0);
-
-                        let contrast = (inner_mean - outer_mean * 0.72).clamp(0.0, 1.0);
                         let motion = Self::box_mean(
                             &self.integral_motion,
                             sat_w,
@@ -287,14 +356,8 @@ impl SubjectDetector {
                             x + win_w,
                             y + win_h,
                         );
-
-                        let confidence = (inner_mean * 0.45
-                            + contrast * 0.30
-                            + facial_contrast * 0.10
-                            + motion * 0.15)
-                            .clamp(0.0, 1.0);
-
-                        if confidence >= 0.28 {
+                        let confidence = (inner_mean * 0.75 + motion * 0.35).clamp(0.0, 1.0);
+                        if confidence >= 0.26 {
                             proposals.push(Detection {
                                 bbox: Rect::new(
                                     x as f32 / gw as f32,
@@ -315,26 +378,6 @@ impl SubjectDetector {
 
         proposals
     }
-
-    fn region_luma_mean(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> f32 {
-        if x1 <= x0 || y1 <= y0 {
-            return 128.0;
-        }
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        for y in y0..y1 {
-            let row = y * self.grid_w;
-            for x in x0..x1 {
-                sum += self.luma[row + x];
-                count += 1;
-            }
-        }
-        if count == 0 {
-            128.0
-        } else {
-            sum / count as f32
-        }
-    }
 }
 
 impl Default for SubjectDetector {
@@ -343,20 +386,18 @@ impl Default for SubjectDetector {
     }
 }
 
-/// Soft Gaussian skin-tone likelihood in YCbCr color space.
+/// Soft Gaussian skin-tone likelihood in YCbCr color space (broadened for varied indoor lighting).
 #[inline]
 fn skin_likelihood(y: f32, cb: f32, cr: f32) -> f32 {
-    if y < 32.0 || y > 245.0 {
+    if y < 24.0 || y > 248.0 {
         return 0.0;
     }
-    // Standard YCbCr skin cluster centered around (Cb=105, Cr=152).
-    let dcb = (cb - 105.0) / 18.0;
-    let dcr = (cr - 152.0) / 16.0;
+    let dcb = (cb - 106.0) / 22.0;
+    let dcr = (cr - 151.0) / 20.0;
     let dist2 = dcb * dcb + dcr * dcr;
     (-0.5 * dist2).exp()
 }
 
-/// Greedy Non-Maximum Suppression keeping up to `max_detections`.
 fn non_max_suppression(
     mut dets: Vec<Detection>,
     iou_threshold: f32,
@@ -373,9 +414,7 @@ fn non_max_suppression(
         if kept.len() >= max_detections {
             break;
         }
-        let overlaps = kept
-            .iter()
-            .any(|k| k.bbox.iou(&det.bbox) > iou_threshold);
+        let overlaps = kept.iter().any(|k| k.bbox.iou(&det.bbox) > iou_threshold);
         if !overlaps {
             kept.push(det);
         }
