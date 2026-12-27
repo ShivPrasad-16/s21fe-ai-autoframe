@@ -332,4 +332,27 @@ mod tests {
             "Expected zoom to return near 1.0 after hold, got {zoom}"
         );
     }
+
+    #[test]
+    fn mirrored_crop_stays_inside_crop_window() {
+        // 4x2 image: left half (x=0,1) is WHITE (Y=255), right half (x=2,3) is BLACK (Y=0).
+        // Crop selects strictly the LEFT half [0.0..0.5].
+        // With do_mirror = true, every output pixel MUST still be WHITE (inside the crop),
+        // NOT BLACK (the opposite half of the frame).
+        let w = 4usize;
+        let h = 2usize;
+        let y = vec![255u8, 255, 0, 0, 255, 255, 0, 0];
+        let u = vec![128u8; 2];
+        let v = vec![128u8; 2];
+        let mut out = vec![0u8; 4 * 2 * 4];
+
+        jni_bridge::render_cropped_rgba_inner(
+            w as i32, h as i32, &y, w as i32, &u, &v, 2, 1, 0, true, 0.0, 0.0, 0.5, 1.0,
+            &mut out, 4, 2,
+        );
+
+        for px in out.chunks_exact(4) {
+            assert!(px[0] > 200 && px[1] > 200 && px[2] > 200, "Expected mirrored crop pixel to stay white, got {:?}", px);
+        }
+    }
 }
