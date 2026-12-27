@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 use std::slice;
 
-use crate::types::{FramingConfig, FramingMode};
+use crate::types::{CropTightness, Detection, FramingConfig, FramingMode, Rect, TrackingSpeed};
 use crate::AutoFrameEngine;
 
 pub type jint = i32;
@@ -28,7 +28,17 @@ pub struct JNINativeInterface {
     _reserved3: *mut c_void,
     _pad1: [*mut c_void; 167], // indices 4..170
     GetArrayLength: Option<unsafe extern "C" fn(env: *mut JNIEnv, array: jfloatArray) -> jsize>, // 171
-    _pad2: [*mut c_void; 41], // indices 172..212
+    _pad2a: [*mut c_void; 33], // indices 172..204
+    GetFloatArrayRegion: Option<
+        unsafe extern "C" fn(
+            env: *mut JNIEnv,
+            array: jfloatArray,
+            start: jsize,
+            len: jsize,
+            buf: *mut jfloat,
+        ),
+    >, // 205
+    _pad2b: [*mut c_void; 7], // indices 206..212
     SetFloatArrayRegion: Option<
         unsafe extern "C" fn(
             env: *mut JNIEnv,
@@ -47,6 +57,7 @@ pub struct JNINativeInterface {
 const _: () = {
     let ptr_sz = std::mem::size_of::<*mut c_void>();
     assert!(std::mem::offset_of!(JNINativeInterface, GetArrayLength) == 171 * ptr_sz);
+    assert!(std::mem::offset_of!(JNINativeInterface, GetFloatArrayRegion) == 205 * ptr_sz);
     assert!(std::mem::offset_of!(JNINativeInterface, SetFloatArrayRegion) == 213 * ptr_sz);
     assert!(std::mem::offset_of!(JNINativeInterface, GetDirectBufferAddress) == 230 * ptr_sz);
     assert!(std::mem::offset_of!(JNINativeInterface, GetDirectBufferCapacity) == 231 * ptr_sz);
@@ -127,6 +138,169 @@ pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeLockTar
         let engine = &mut *(handle as *mut AutoFrameEngine);
         engine.lock_target_at(norm_x, norm_y);
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeSetFramingOptions(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    mode: jint,
+    tightness: jint,
+    speed: jint,
+    max_zoom: jfloat,
+) {
+    if handle == 0 {
+        return;
+    }
+    let engine = &mut *(handle as *mut AutoFrameEngine);
+    let mut cfg = engine.config();
+    cfg.mode = FramingMode::from_i32(mode);
+    cfg.tightness = CropTightness::from_i32(tightness);
+    cfg.speed = TrackingSpeed::from_i32(speed);
+    cfg.max_zoom = max_zoom.clamp(1.0, 4.0);
+    engine.set_config(cfg);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeSelectPerson(
+    _env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    norm_x: jfloat,
+    norm_y: jfloat,
+) {
+    if handle != 0 {
+        let engine = &mut *(handle as *mut AutoFrameEngine);
+        engine.select_person_anchor(norm_x, norm_y);
+    }
+}
+
+/// Feeds external neural AI detections (e.g. ML Kit Face Detection) into the Rust ePTZ engine.
+/// `dets_array` holds `det_count` tuples of `[x, y, w, h, conf]` in normalized `[0, 1]` upright coords.
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeUpdateDetections(
+    env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    dets_array: jfloatArray,
+    det_count: jint,
+    out_array: jfloatArray,
+) -> jint {
+    if handle == 0 || env.is_null() || out_array.is_null() {
+        return -1;
+    }
+
+    let vtable = &*(*env);
+    let (Some(get_len), Some(get_floats), Some(set_floats)) = (
+        vtable.GetArrayLength,
+        vtable.GetFloatArrayRegion,
+        vtable.SetFloatArrayRegion,
+    ) else {
+        return -2;
+    };
+
+    let count = det_count.clamp(0, 5) as usize;
+    let mut dets = Vec::with_capacity(count);
+    if count > 0 && !dets_array.is_null() {
+        let in_len = get_len(env, dets_array).max(0) as usize;
+        let needed = count * 5;
+        if in_len >= needed {
+            let mut raw = [0.0f32; 25];
+            get_floats(env, dets_array, 0, needed as jsize, raw.as_mut_ptr());
+            for i in 0..count {
+                let b = i * 5;
+                dets.push(Detection {
+                    bbox: Rect::new(raw[b], raw[b + 1], raw[b + 2], raw[b + 3]).clamp_unit(),
+                    confidence: raw[b + 4].clamp(0.0, 1.0),
+                    motion_score: 0.0,
+                });
+            }
+        }
+    }
+
+    let engine = &mut *(handle as *mut AutoFrameEngine);
+    let state = engine.update_with_detections(dets);
+
+    let mut packed = [0.0f32; 33];
+    packed[0] = state.crop.x;
+    packed[1] = state.crop.y;
+    packed[2] = state.crop.width;
+    packed[3] = state.crop.height;
+    packed[4] = state.zoom;
+    packed[5] = if state.tracking_locked { 1.0 } else { 0.0 };
+    packed[6] = state.process_time_us as f32 / 1000.0;
+    let out_det_count = state.detections.len().min(5);
+    packed[7] = out_det_count as f32;
+
+    for (i, det) in state.detections.iter().take(5).enumerate() {
+        let base = 8 + i * 5;
+        packed[base] = det.bbox.x;
+        packed[base + 1] = det.bbox.y;
+        packed[base + 2] = det.bbox.width;
+        packed[base + 3] = det.bbox.height;
+        packed[base + 4] = det.confidence;
+    }
+
+    let out_len = get_len(env, out_array).max(0) as usize;
+    let write_len = out_len.min(packed.len()) as jsize;
+    if write_len > 0 {
+        set_floats(env, out_array, 0, write_len, packed.as_ptr());
+    }
+
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_s21fe_autoframe_NativeAutoFramer_nativeRefreshGridsYuv420(
+    env: *mut JNIEnv,
+    _class: jobject,
+    handle: jlong,
+    width: jint,
+    height: jint,
+    y_buf: jobject,
+    y_row_stride: jint,
+    u_buf: jobject,
+    v_buf: jobject,
+    uv_row_stride: jint,
+    uv_pixel_stride: jint,
+    rotation_deg: jint,
+) -> jint {
+    if handle == 0 || env.is_null() || y_buf.is_null() || u_buf.is_null() || v_buf.is_null() {
+        return -1;
+    }
+
+    let vtable = &*(*env);
+    let (Some(get_addr), Some(get_cap)) =
+        (vtable.GetDirectBufferAddress, vtable.GetDirectBufferCapacity)
+    else {
+        return -2;
+    };
+
+    let y_ptr = get_addr(env, y_buf) as *const u8;
+    let u_ptr = get_addr(env, u_buf) as *const u8;
+    let v_ptr = get_addr(env, v_buf) as *const u8;
+    if y_ptr.is_null() || u_ptr.is_null() || v_ptr.is_null() {
+        return -3;
+    }
+
+    let y_slice = slice::from_raw_parts(y_ptr, get_cap(env, y_buf).max(0) as usize);
+    let u_slice = slice::from_raw_parts(u_ptr, get_cap(env, u_buf).max(0) as usize);
+    let v_slice = slice::from_raw_parts(v_ptr, get_cap(env, v_buf).max(0) as usize);
+
+    let engine = &mut *(handle as *mut AutoFrameEngine);
+    engine.refresh_grids_yuv420(
+        width.max(0) as usize,
+        height.max(0) as usize,
+        y_slice,
+        y_row_stride.max(1) as usize,
+        u_slice,
+        v_slice,
+        uv_row_stride.max(1) as usize,
+        uv_pixel_stride.max(1) as usize,
+        rotation_deg,
+    );
+    0
 }
 
 #[no_mangle]
