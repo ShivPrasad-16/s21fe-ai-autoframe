@@ -126,8 +126,12 @@ impl AutoFramer {
 
         let raw_size = (subject_box.width.max(subject_box.height) * zoom_margin).max(1e-3);
         let min_crop = 1.0 / self.config.max_zoom.max(1.0);
-        // Always maintain at least ~1.35x virtual zoom when tracking a subject so pan/tilt has headroom!
-        let tracking_min_zoom = (self.config.min_zoom.max(1.35)).min(self.config.max_zoom);
+        // Solo/Presenter maintain >= 1.35x virtual zoom so pan/tilt has headroom; Group can widen to 1.0x.
+        let mode_min_zoom = match self.config.mode {
+            FramingMode::Group => self.config.min_zoom.max(1.0),
+            FramingMode::Solo | FramingMode::Presenter => self.config.min_zoom.max(1.35),
+        };
+        let tracking_min_zoom = mode_min_zoom.min(self.config.max_zoom);
         let max_crop = 1.0 / tracking_min_zoom;
         let crop_size = raw_size.clamp(min_crop, max_crop);
 
