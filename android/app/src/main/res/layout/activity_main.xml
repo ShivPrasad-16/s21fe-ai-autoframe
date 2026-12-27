@@ -14,7 +14,7 @@
         android:clipChildren="true"
         android:clipToPadding="true"
         app:layout_constraintBottom_toTopOf="@id/samsungControlDeck"
-        app:layout_constraintDimensionRatio="H,9:16"
+        app:layout_constraintDimensionRatio="W,9:16"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/topBar">
@@ -59,14 +59,27 @@
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/btnToggleAutoFrame"
+            android:id="@+id/btnAspectRatio"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:background="#99111827"
             android:paddingHorizontal="10dp"
             android:paddingVertical="6dp"
-            android:text="AUTO: ON"
+            android:text="9:16"
+            android:textColor="#FFD600"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnToggleAutoFrame"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="5dp"
+            android:background="#99111827"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="6dp"
+            android:text="AUTO"
             android:textColor="#FFD600"
             android:textSize="11sp"
             android:textStyle="bold" />
