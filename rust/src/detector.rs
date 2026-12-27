@@ -1,10 +1,8 @@
 //! Real-time pure-Rust AI subject, body, face & hand-gesture detector on YUV_420_888 planes.
 //!
-//! Combines:
-//! 1. Adaptive YCbCr skin-chroma likelihood (face & hands)
-//! 2. Temporal motion energy (body movement & hand gestures)
-//! 3. Local spatial edge/gradient salience (foreground objects & torso)
-//! 4. Foreground-weighted connected-region centroid + bounding box (works even when close to camera)
+//! Uses adaptive background subtraction + frame-to-frame motion + YCbCr skin-chroma
+//! so static room backgrounds (walls, furniture) produce zero false pull and slight
+//! human/object movements are tracked smoothly and accurately.
 
 use crate::types::{Detection, Rect};
 
@@ -19,12 +17,13 @@ pub struct SubjectDetector {
     cb_grid: Vec<f32>,
     cr_grid: Vec<f32>,
     prev_luma: Vec<f32>,
-    edge_map: Vec<f32>,
+    bg_luma: Vec<f32>,
     score_map: Vec<f32>,
     motion_map: Vec<f32>,
     integral_score: Vec<f32>,
     integral_motion: Vec<f32>,
-    has_prev: bool,
+    frame_count: u32,
+    last_box: Option<Rect>,
 }
 
 impl SubjectDetector {
@@ -38,18 +37,21 @@ impl SubjectDetector {
             cb_grid: vec![128.0; n],
             cr_grid: vec![128.0; n],
             prev_luma: vec![0.0; n],
-            edge_map: vec![0.0; n],
+            bg_luma: vec![0.0; n],
             score_map: vec![0.0; n],
             motion_map: vec![0.0; n],
             integral_score: vec![0.0; sat_n],
             integral_motion: vec![0.0; sat_n],
-            has_prev: false,
+            frame_count: 0,
+            last_box: None,
         }
     }
 
     pub fn reset(&mut self) {
-        self.has_prev = false;
+        self.frame_count = 0;
+        self.last_box = None;
         self.prev_luma.fill(0.0);
+        self.bg_luma.fill(0.0);
         self.motion_map.fill(0.0);
     }
 
@@ -61,7 +63,7 @@ impl SubjectDetector {
         (&self.luma, &self.cb_grid, &self.cr_grid, &self.motion_map)
     }
 
-    /// Updates internal YCbCr, edge, and motion grids from `YUV_420_888` planes.
+    /// Updates internal YCbCr, background model, and motion grids from `YUV_420_888` planes.
     #[allow(clippy::too_many_arguments)]
     pub fn update_grids_yuv420(
         &mut self,
@@ -89,16 +91,16 @@ impl SubjectDetector {
             uv_pixel_stride,
             rotation_deg,
         );
-        self.compute_edges_and_scores();
+        self.compute_foreground_scores();
     }
 
-    /// Detects people, faces, hand gestures, and moving foreground objects.
+    /// Detects moving people, faces, hand gestures, and foreground objects.
     pub fn detect_from_grids(&mut self) -> Vec<Detection> {
         self.build_integral_images();
         let mut candidates = self.scan_multiscale();
 
-        // Also compute a foreground-weighted active region (handles close-up presenters & gestures).
         if let Some(active) = self.compute_active_foreground_box() {
+            self.last_box = Some(active.bbox);
             candidates.push(active);
         }
 
@@ -175,47 +177,75 @@ impl SubjectDetector {
                 let cr_val = v_plane.get(uv_idx).copied().unwrap_or(128) as f32;
 
                 let idx = gy * gw + gx;
-                let prev = self.luma[idx];
-                self.prev_luma[idx] = prev;
+                self.prev_luma[idx] = self.luma[idx];
                 self.luma[idx] = y_val;
                 self.cb_grid[idx] = cb_val;
                 self.cr_grid[idx] = cr_val;
-
-                // Sensitive motion detector for slight head, body, and hand movements.
-                let raw_diff = if self.has_prev { (y_val - prev).abs() } else { 0.0 };
-                let motion = if raw_diff > 4.0 {
-                    ((raw_diff - 4.0) / 22.0).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                // Temporal persistence so brief pauses between gestures stay warm.
-                self.motion_map[idx] = (self.motion_map[idx] * 0.45).max(motion);
             }
         }
-        self.has_prev = true;
+
+        if self.frame_count == 0 {
+            self.bg_luma.copy_from_slice(&self.luma);
+            self.prev_luma.copy_from_slice(&self.luma);
+        }
+        self.frame_count = self.frame_count.saturating_add(1);
     }
 
-    fn compute_edges_and_scores(&mut self) {
+    fn compute_foreground_scores(&mut self) {
         let gw = self.grid_w;
         let gh = self.grid_h;
 
         for y in 0..gh {
+            let ny = (y as f32 + 0.5) / gh as f32;
             for x in 0..gw {
+                let nx = (x as f32 + 0.5) / gw as f32;
                 let idx = y * gw + x;
-                let xl = if x > 0 { self.luma[idx - 1] } else { self.luma[idx] };
-                let xr = if x + 1 < gw { self.luma[idx + 1] } else { self.luma[idx] };
-                let yu = if y > 0 { self.luma[idx - gw] } else { self.luma[idx] };
-                let yd = if y + 1 < gh { self.luma[idx + gw] } else { self.luma[idx] };
 
-                let grad = ((xr - xl).abs() + (yd - yu).abs()) / 90.0;
-                self.edge_map[idx] = grad.clamp(0.0, 1.0);
+                let cur = self.luma[idx];
+                let prev = self.prev_luma[idx];
+                let bg = self.bg_luma[idx];
 
-                let skin = skin_likelihood(self.luma[idx], self.cb_grid[idx], self.cr_grid[idx]);
-                let mot = self.motion_map[idx];
-                let edge = self.edge_map[idx];
+                // Instantaneous motion (catches slight head, body, and hand movements).
+                let diff_prev = (cur - prev).abs();
+                let inst_motion = if diff_prev > 3.5 {
+                    ((diff_prev - 3.5) / 18.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
 
-                // Weighted fusion: skin (face/hands) + motion (body/gestures) + foreground edges.
-                self.score_map[idx] = (skin * 0.65 + mot * 0.70 + edge * 0.25).clamp(0.0, 1.0);
+                // Foreground difference against adaptive background model.
+                let diff_bg = (cur - bg).abs();
+                let fg_motion = if diff_bg > 6.0 {
+                    ((diff_bg - 6.0) / 28.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+
+                let motion = (self.motion_map[idx] * 0.55).max(inst_motion).max(fg_motion * 0.85);
+                self.motion_map[idx] = motion;
+
+                // Update background slowly outside the currently tracked box; freeze inside tracked box
+                // so a presenter who pauses briefly does not fade into the background.
+                let inside_tracked = self.last_box.map_or(false, |b| {
+                    nx >= b.x && nx <= b.right() && ny >= b.y && ny <= b.bottom()
+                });
+                let bg_alpha = if inside_tracked || inst_motion > 0.15 {
+                    0.004
+                } else {
+                    0.04
+                };
+                self.bg_luma[idx] = bg * (1.0 - bg_alpha) + cur * bg_alpha;
+
+                // Skin likelihood alone is only used strongly if supported by motion or on initial frames.
+                let skin = skin_likelihood(cur, self.cb_grid[idx], self.cr_grid[idx]);
+                let skin_term = if self.frame_count <= 5 {
+                    skin * 0.75
+                } else {
+                    skin * (0.20 + 0.80 * motion)
+                };
+
+                // Pure motion/foreground score works for ANY moving person or non-skin object.
+                self.score_map[idx] = motion.max(skin_term).clamp(0.0, 1.0);
             }
         }
     }
@@ -255,8 +285,7 @@ impl SubjectDetector {
         sum / area
     }
 
-    /// Computes a weighted centroid & bounding box of active skin + motion + edge regions.
-    /// Ensures close-up presenters and hand gestures are always tracked reliably.
+    /// Computes weighted centroid & bounding box strictly over active foreground/motion pixels.
     fn compute_active_foreground_box(&self) -> Option<Detection> {
         let gw = self.grid_w;
         let gh = self.grid_h;
@@ -270,7 +299,7 @@ impl SubjectDetector {
             for x in 2..(gw - 2) {
                 let idx = y * gw + x;
                 let s = self.score_map[idx];
-                if s > 0.24 {
+                if s > 0.18 {
                     let w = s * s;
                     sum_w += w;
                     sum_x += x as f32 * w;
@@ -280,21 +309,20 @@ impl SubjectDetector {
             }
         }
 
-        if sum_w < 8.0 {
+        if sum_w < 3.5 {
             return None;
         }
 
         let cx = (sum_x / sum_w) / gw as f32;
         let cy = (sum_y / sum_w) / gh as f32;
 
-        // Estimate spread around centroid.
         let mut var_x = 0.0f32;
         let mut var_y = 0.0f32;
         for y in 2..(gh - 2) {
             for x in 2..(gw - 2) {
                 let idx = y * gw + x;
                 let s = self.score_map[idx];
-                if s > 0.24 {
+                if s > 0.18 {
                     let w = s * s;
                     let dx = x as f32 / gw as f32 - cx;
                     let dy = y as f32 / gh as f32 - cy;
@@ -304,14 +332,14 @@ impl SubjectDetector {
             }
         }
 
-        let std_x = (var_x / sum_w).sqrt().clamp(0.08, 0.28);
-        let std_y = (var_y / sum_w).sqrt().clamp(0.10, 0.32);
+        let std_x = (var_x / sum_w).sqrt().clamp(0.06, 0.28);
+        let std_y = (var_y / sum_w).sqrt().clamp(0.08, 0.32);
 
-        let bw = (std_x * 2.4).clamp(0.18, 0.65);
-        let bh = (std_y * 2.4).clamp(0.22, 0.72);
+        let bw = (std_x * 2.2).clamp(0.14, 0.65);
+        let bh = (std_y * 2.2).clamp(0.18, 0.72);
         let bbox = Rect::new(cx - bw * 0.5, cy - bh * 0.5, bw, bh).clamp_unit();
         let avg_motion = (sum_m / (sum_w * 2.0)).clamp(0.0, 1.0);
-        let conf = (0.45 + (sum_w / 400.0).min(0.45)).clamp(0.0, 0.95);
+        let conf = (0.48 + (sum_w / 250.0).min(0.45)).clamp(0.0, 0.96);
 
         Some(Detection {
             bbox,
@@ -347,7 +375,7 @@ impl SubjectDetector {
                     let inner_mean =
                         Self::box_mean(&self.integral_score, sat_w, x, y, x + win_w, y + win_h);
 
-                    if inner_mean > 0.22 {
+                    if inner_mean > 0.16 {
                         let motion = Self::box_mean(
                             &self.integral_motion,
                             sat_w,
@@ -357,7 +385,7 @@ impl SubjectDetector {
                             y + win_h,
                         );
                         let confidence = (inner_mean * 0.75 + motion * 0.35).clamp(0.0, 1.0);
-                        if confidence >= 0.26 {
+                        if confidence >= 0.20 {
                             proposals.push(Detection {
                                 bbox: Rect::new(
                                     x as f32 / gw as f32,
@@ -386,14 +414,13 @@ impl Default for SubjectDetector {
     }
 }
 
-/// Soft Gaussian skin-tone likelihood in YCbCr color space (broadened for varied indoor lighting).
 #[inline]
 fn skin_likelihood(y: f32, cb: f32, cr: f32) -> f32 {
     if y < 24.0 || y > 248.0 {
         return 0.0;
     }
-    let dcb = (cb - 106.0) / 22.0;
-    let dcr = (cr - 151.0) / 20.0;
+    let dcb = (cb - 106.0) / 20.0;
+    let dcr = (cr - 151.0) / 18.0;
     let dist2 = dcb * dcb + dcr * dcr;
     (-0.5 * dist2).exp()
 }
