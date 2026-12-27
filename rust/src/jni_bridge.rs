@@ -563,10 +563,29 @@ pub(crate) fn render_cropped_rgba_inner(
                 _ => (nx, ny),
             };
 
-            let sx = ((sx_norm * src_w as f32) as usize).min(src_w - 1);
-            let sy = ((sy_norm * src_h as f32) as usize).min(src_h - 1);
+            // Pixel-center mapping so bilinear interpolation has zero half-pixel shift.
+            let fx = (sx_norm * src_w as f32 - 0.5).clamp(0.0, (src_w - 1) as f32);
+            let fy = (sy_norm * src_h as f32 - 0.5).clamp(0.0, (src_h - 1) as f32);
+            let x0 = fx as usize;
+            let y0 = fy as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let y1 = (y0 + 1).min(src_h - 1);
+            let wx = ((fx - x0 as f32) * 256.0) as i32;
+            let wy = ((fy - y0 as f32) * 256.0) as i32;
+            let inv_wx = 256 - wx;
+            let inv_wy = 256 - wy;
 
-            let y_val = y_slice.get(sy * yrs + sx).copied().unwrap_or(0) as i32;
+            // Bilinear luma (Y) interpolation keeps zoomed & panning frames razor sharp.
+            let y00 = y_slice.get(y0 * yrs + x0).copied().unwrap_or(0) as i32;
+            let y10 = y_slice.get(y0 * yrs + x1).copied().unwrap_or(y00 as u8) as i32;
+            let y01 = y_slice.get(y1 * yrs + x0).copied().unwrap_or(y00 as u8) as i32;
+            let y11 = y_slice.get(y1 * yrs + x1).copied().unwrap_or(y00 as u8) as i32;
+            let top = y00 * inv_wx + y10 * wx;
+            let bot = y01 * inv_wx + y11 * wx;
+            let y_val = (top * inv_wy + bot * wy + 32768) >> 16;
+
+            let sx = (x0 + ((wx >= 128) as usize)).min(src_w - 1);
+            let sy = (y0 + ((wy >= 128) as usize)).min(src_h - 1);
             let uv_idx = (sy >> 1) * uvrs + (sx >> 1) * uvps;
             let cb = *u_slice.get(uv_idx).unwrap_or(&128) as i32 - 128;
             let cr = *v_slice.get(uv_idx).unwrap_or(&128) as i32 - 128;
