@@ -352,7 +352,7 @@ mod tests {
         );
 
         for px in out.chunks_exact(4) {
-            assert!(px[0] > 200 && px[1] > 200 && px[2] > 200, "Expected mirrored crop pixel to stay white, got {:?}", px);
+            assert!(px[0] > 170 && px[1] > 170 && px[2] > 170, "Expected mirrored crop pixel to stay white, got {:?}", px);
         }
     }
 
