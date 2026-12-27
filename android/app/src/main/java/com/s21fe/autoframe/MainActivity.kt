@@ -1,9 +1,20 @@
 package com.s21fe.autoframe
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.RectF
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.util.Size
+import android.view.Surface
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -16,6 +27,10 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.android.material.slider.Slider
 import com.s21fe.autoframe.databinding.ActivityMainBinding
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -35,10 +50,24 @@ class MainActivity : AppCompatActivity() {
     private var fpsLastTimestampNs = System.nanoTime()
     private var currentFps = 0f
 
+    // Video recording state
+    private val recordLock = Any()
+    @Volatile private var isRecording = false
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordSurface: Surface? = null
+    private var recordPfd: ParcelFileDescriptor? = null
+    private var recordUri: Uri? = null
+    private var recordStartMs = 0L
+
+    private val recWidth = 720
+    private val recHeight = 1280
+    private val recordRgbaBuffer: ByteBuffer = ByteBuffer.allocateDirect(recWidth * recHeight * 4)
+    private val recordBitmap: Bitmap = Bitmap.createBitmap(recWidth, recHeight, Bitmap.Config.ARGB_8888)
+
     private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        if (perms[Manifest.permission.CAMERA] == true) {
             startCamera()
         } else {
             Toast.makeText(this, "Camera permission is required for AI Auto-Framing", Toast.LENGTH_LONG).show()
@@ -57,19 +86,29 @@ class MainActivity : AppCompatActivity() {
 
         setupControls()
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-            == PackageManager.PERMISSION_GRANTED
-        ) {
+        val needed = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
             startCamera()
         } else {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+            permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
     private fun setupControls() {
+        binding.btnRecord.setOnClickListener {
+            if (isRecording) {
+                stopRecording()
+            } else {
+                startRecording()
+            }
+        }
+
         binding.btnToggleAutoFrame.setOnClickListener {
             autoFrameEnabled = !autoFrameEnabled
-            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "Auto-Frame: ON" else "Auto-Frame: OFF"
+            binding.btnToggleAutoFrame.text = if (autoFrameEnabled) "Auto: ON" else "Auto: OFF"
             if (!autoFrameEnabled) {
                 nativeFramer.reset()
                 resetPreviewTransform()
@@ -88,7 +127,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleHud.setOnClickListener {
             hudEnabled = !hudEnabled
-            binding.btnToggleHud.text = if (hudEnabled) "HUD: ON" else "HUD: OFF"
+            binding.btnToggleHud.text = if (hudEnabled) "HUD" else "HUD Off"
         }
 
         binding.chipGroupMode.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -159,6 +198,24 @@ class MainActivity : AppCompatActivity() {
             if (result != null) {
                 val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
                 binding.overlayView.updateResult(result, isFront, hudEnabled)
+
+                if (isRecording) {
+                    val cropToRecord = if (autoFrameEnabled) result.crop else RectF(0f, 0f, 1f, 1f)
+                    writeFrameToRecorder(
+                        width = image.width,
+                        height = image.height,
+                        yBuf = yPlane.buffer,
+                        yRowStride = yPlane.rowStride,
+                        uBuf = uPlane.buffer,
+                        vBuf = vPlane.buffer,
+                        uvRowStride = uPlane.rowStride,
+                        uvPixelStride = uPlane.pixelStride,
+                        rotationDeg = image.imageInfo.rotationDegrees,
+                        mirrorX = isFront,
+                        crop = cropToRecord
+                    )
+                }
+
                 runOnUiThread {
                     if (autoFrameEnabled) {
                         applyVirtualPtzTransform(result, isFront)
@@ -171,10 +228,172 @@ class MainActivity : AppCompatActivity() {
                         result.procTimeMs,
                         result.zoom
                     )
+                    if (isRecording) {
+                        val elapsedSec = ((System.currentTimeMillis() - recordStartMs) / 1000L).coerceAtLeast(0L)
+                        val mins = elapsedSec / 60
+                        val secs = elapsedSec % 60
+                        binding.tvRecTimer.text = String.format(Locale.US, "● REC %02d:%02d", mins, secs)
+                    }
                 }
             }
         } finally {
             image.close()
+        }
+    }
+
+    private fun startRecording() {
+        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = "AutoFrame_$stamp.mp4"
+
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/AI Based Auto Framing")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            Toast.makeText(this, "Could not create video file in Gallery", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        try {
+            val pfd = contentResolver.openFileDescriptor(uri, "rw")
+                ?: throw IllegalStateException("Failed to open output descriptor")
+
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+
+            recorder.apply {
+                if (hasAudio) {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                }
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                setVideoSize(recWidth, recHeight)
+                setVideoFrameRate(30)
+                setVideoEncodingBitRate(6_000_000)
+                if (hasAudio) {
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(128_000)
+                    setAudioSamplingRate(44_100)
+                }
+                setOutputFile(pfd.fileDescriptor)
+                prepare()
+                start()
+            }
+
+            synchronized(recordLock) {
+                mediaRecorder = recorder
+                recordSurface = recorder.surface
+                recordPfd = pfd
+                recordUri = uri
+                recordStartMs = System.currentTimeMillis()
+                isRecording = true
+            }
+
+            binding.btnRecord.text = "STOP"
+            binding.tvRecTimer.text = "● REC 00:00"
+            binding.tvRecTimer.visibility = View.VISIBLE
+            if (!hasAudio) {
+                Toast.makeText(this, "Recording video (mic permission not granted)", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            Toast.makeText(this, "Recording failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun stopRecording() {
+        val uriToFinalize: Uri?
+        synchronized(recordLock) {
+            if (!isRecording) return
+            isRecording = false
+            uriToFinalize = recordUri
+            try {
+                mediaRecorder?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mediaRecorder?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                recordPfd?.close()
+            } catch (_: Exception) {
+            }
+            mediaRecorder = null
+            recordSurface = null
+            recordPfd = null
+            recordUri = null
+        }
+
+        if (uriToFinalize != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            contentResolver.update(uriToFinalize, done, null, null)
+        }
+
+        binding.btnRecord.text = "REC"
+        binding.tvRecTimer.visibility = View.GONE
+        Toast.makeText(this, "Saved to Gallery: Movies/AI Based Auto Framing", Toast.LENGTH_LONG).show()
+    }
+
+    private fun writeFrameToRecorder(
+        width: Int,
+        height: Int,
+        yBuf: ByteBuffer,
+        yRowStride: Int,
+        uBuf: ByteBuffer,
+        vBuf: ByteBuffer,
+        uvRowStride: Int,
+        uvPixelStride: Int,
+        rotationDeg: Int,
+        mirrorX: Boolean,
+        crop: RectF
+    ) {
+        recordRgbaBuffer.clear()
+        val ok = nativeFramer.renderCroppedRgba(
+            width,
+            height,
+            yBuf,
+            yRowStride,
+            uBuf,
+            vBuf,
+            uvRowStride,
+            uvPixelStride,
+            rotationDeg,
+            mirrorX,
+            crop,
+            recordRgbaBuffer,
+            recWidth,
+            recHeight
+        )
+        if (!ok) return
+
+        synchronized(recordLock) {
+            if (!isRecording) return
+            val surface = recordSurface ?: return
+            try {
+                recordRgbaBuffer.rewind()
+                recordBitmap.copyPixelsFromBuffer(recordRgbaBuffer)
+                val canvas = surface.lockCanvas(null)
+                canvas.drawBitmap(recordBitmap, 0f, 0f, null)
+                surface.unlockCanvasAndPost(canvas)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -222,6 +441,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isRecording) {
+            stopRecording()
+        }
         cameraExecutor.shutdown()
         nativeFramer.close()
     }
